@@ -14,7 +14,7 @@ source.exclude_dirs = .git,.github,scripts,termux,bin,.buildozer,__pycache__,dat
 version = 1.0.0
 
 # 依赖：均为 python-for-android 官方 recipe，可离线打包
-requirements = python3,kivy==2.3.0,pillow,numpy
+requirements = python3,kivy==2.3.0,pillow,numpy==1.26.5
 
 # 图标（可选，取消注释并放入 PNG 即可）
 # icon.filename = %(source.dir)s/assets/icon.png
