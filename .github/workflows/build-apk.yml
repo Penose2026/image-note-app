@@ -42,7 +42,8 @@ jobs:
 
       - name: Build debug APK
         run: |
-          export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+          export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           # 设置环境变量，防止 buildozer 重新下载损坏的 sdk
           export ANDROID_HOME="$ANDROID_HOME"
           export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
