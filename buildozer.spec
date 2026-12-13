@@ -37,7 +37,7 @@ android.accept_sdk_license = True
 android.enable_androidx = True
 
 # 运行时权限：读取相册图片
-android.permissions = READ_MEDIA_IMAGES,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
+android.permissions = READ_MEDIA_IMAGES,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE,MANAGE_EXTERNAL_STORAGE
 
 # 允许 adb backup（便于导出私有目录数据，可选）
 android.allow_backup = True
