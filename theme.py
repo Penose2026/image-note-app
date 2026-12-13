@@ -8,7 +8,8 @@ from typing import Optional
 
 from kivy.core.text import LabelBase
 
-# 常见系统中文字体候选路径（安卓 / Termux / 桌面）
+# 常见系统中文字体候选路径（仅安卓 / Termux；桌面调试请用
+# IMAGENOTES_FONT 环境变量或 assets/fonts/ 放置字体，不硬编码桌面路径）
 _FONT_CANDIDATES = [
     # Android
     "/system/fonts/NotoSansCJK-Regular.ttc",
@@ -19,15 +20,6 @@ _FONT_CANDIDATES = [
     # Termux
     "/data/data/com.termux/files/usr/share/fonts/TTF/NotoSansCJK-Regular.ttc",
     "/data/data/com.termux/files/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    # Linux
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    # macOS / Windows（桌面调试）
-    "/System/Library/Fonts/PingFang.ttc",
-    "C:/Windows/Fonts/msyh.ttc",
-    "C:/Windows/Fonts/simhei.ttf",
 ]
 
 # 颜色
