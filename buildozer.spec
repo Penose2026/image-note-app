@@ -7,7 +7,7 @@ package.domain = org.imagenotes
 
 # 源码目录（仓库根目录即源码目录）
 source.dir = .
-source.include_exts = py,png,jpg,jpeg,kv,atlas,json,txt,ttf,otf,md,so
+source.include_exts = py,png,jpg,jpeg,kv,atlas,json,txt,ttf,otf,ttc,md,so
 # 不打包进 APK 的目录（保持体积精简）
 source.exclude_dirs = .git,.github,scripts,termux,bin,.buildozer,__pycache__,data
 
@@ -27,6 +27,7 @@ android.presplash_color = #16171A
 
 # ------------------------------------------------------------------ Android
 android.api = 33
+android.build_tools = 33.0.2
 android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a, armeabi-v7a
