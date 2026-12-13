@@ -1,22 +1,15 @@
 name: Build Android APK
 
-# 触发方式:
-# 1. push to main / master 分支
-# 2. 手动触发 (Actions 页面 -> Build Android APK -> Run workflow)
-# 3. 发布 Release (打 tag 后创建 Release) 时，会把 APK 附加到 Release
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
-  release:
-    types: [ published ]
 
 permissions:
   contents: write
 
 jobs:
   build-apk:
-    # 固定 22.04 其软件源包含 buildozer/p4a 需要的 libtinfo5
     runs-on: ubuntu-22.04
 
     steps:
@@ -34,26 +27,25 @@ jobs:
           sudo apt-get install -y \
             git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
             zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake \
-            libffi-dev libssl-dev automake
+            libffi-dev libssl-dev automake aidl
 
       - name: Install buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install buildozer "cython==0.29.36"
+          pip install buildozer==1.5.0 "cython==0.29.36"
 
-      - name: Cache buildozer global directory
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.buildozer
-            .buildozer
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
-          restore-keys: |
-            buildozer-${{ runner.os }}-
+      - name: Setup Android SDK
+        run: |
+          # 预先接受许可证并强制安装缺失的 build-tools
+          yes | sdkmanager --licenses || true
+          sdkmanager "build-tools;33.0.2" "platforms;android-33" || true
 
       - name: Build debug APK
         run: |
           export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+          # 设置环境变量，防止 buildozer 重新下载损坏的 sdk
+          export ANDROID_HOME="$ANDROID_HOME"
+          export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
           buildozer -v android debug
 
       - name: Show build output
@@ -67,9 +59,3 @@ jobs:
           path: bin/*.apk
           if-no-files-found: error
           retention-days: 30
-
-      - name: Attach APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: bin/*.apk
