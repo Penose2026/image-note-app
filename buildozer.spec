@@ -14,7 +14,7 @@ source.exclude_dirs = .git,.github,scripts,termux,bin,.buildozer,__pycache__,dat
 version = 1.0.0
 
 # 依赖：均为 python-for-android 官方 recipe，可离线打包
-requirements = python3,kivy==2.3.0,pillow,numpy==1.26.5
+requirements = python3,kivy==2.3.0,pillow
 
 # 图标（可选，取消注释并放入 PNG 即可）
 # icon.filename = %(source.dir)s/assets/icon.png
@@ -30,7 +30,7 @@ android.api = 33
 android.build_tools = 33.0.2
 android.minapi = 24
 android.ndk = 25b
-android.archs = arm64-v8a, armeabi-v7a
+android.archs = arm64-v8a
 
 # 自动接受 SDK 许可（CI 必需）
 android.accept_sdk_license = True
