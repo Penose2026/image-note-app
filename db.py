@@ -9,10 +9,14 @@
 删除 region 会级联删除其 note。
 """
 import os
-import sqlite3
 import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+try:
+    import sqlite3
+except ImportError:  # pragma: no cover - CPython 默认自带
+    sqlite3 = None
 
 from . import config
 
@@ -56,6 +60,8 @@ class Database:
     """线程安全的轻量 SQLite 封装（应用规模小，使用单连接 + 锁即可）。"""
 
     def __init__(self, path: Optional[str] = None):
+        if sqlite3 is None:
+            raise RuntimeError("当前运行环境缺少 sqlite3 模块，无法初始化数据库。")
         self.path = path or config.get_db_path()
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._lock = threading.RLock()
@@ -138,6 +144,27 @@ class Database:
     def delete_image(self, image_id: int) -> None:
         """删除图片记录（连同标注框与笔记，由外键级联完成）。"""
         self._exec("DELETE FROM images WHERE id = ?", (image_id,))
+
+    def remap_image_paths(self, new_images_dir: str) -> int:
+        """把所有 images.file_path 重写为 new_images_dir 下的同名路径。
+
+        用于「恢复备份」：备份在来源端导出时记录的是来源端的绝对路径，
+        恢复到本机（尤其是跨 APK / Termux 平台）后需要重映射到本机图片目录。
+        仅更新数据库记录，不移动文件；返回重写的行数。
+        """
+        changed = 0
+        for row in self._query("SELECT id, file_path FROM images"):
+            name = os.path.basename(row["file_path"] or "")
+            if not name:
+                continue
+            new_path = os.path.join(new_images_dir, name)
+            if new_path != row["file_path"]:
+                self._exec(
+                    "UPDATE images SET file_path = ? WHERE id = ?",
+                    (new_path, row["id"]),
+                )
+                changed += 1
+        return changed
 
     # ------------------------------------------------------------- regions
     def add_region(self, image_id: int, x: float, y: float, w: float, h: float, label: str = "") -> int:
