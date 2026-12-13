@@ -5,6 +5,8 @@
     buildozer android debug   # 构建 Android APK
     bash termux/run.sh        # Termux 运行
 """
+import traceback
+
 from kivy.app import App
 from kivy.uix.screenmanager import NoTransition, ScreenManager
 from kivy.utils import platform
@@ -72,5 +74,54 @@ class ImageNoteApp(App):
             pass
 
 
+def _write_crash_log(exc_text: str) -> str:
+    """把异常堆栈追加写入应用可写目录的 crash_log.txt，返回成功写入的路径。
+
+    依次尝试：1) 与数据库同目录的数据目录（config.get_data_dir()）；
+    2) 安卓外部私有目录（android_utils.get_external_files_dir()）；
+    3) 应用主目录（os.path.expanduser("~")，Android 上即 App 私有 files 目录）。
+    全部失败时返回空字符串（此时无法落盘，异常仍会照常抛出）。
+    """
+    import os
+    import time
+
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    content = f"\n===== crash {stamp} =====\n{exc_text}\n"
+
+    targets = []
+    try:
+        from src import config
+
+        targets.append(os.path.join(config.get_data_dir(), "crash_log.txt"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from src import android_utils
+
+        ext = android_utils.get_external_files_dir()
+        if ext:
+            targets.append(os.path.join(ext, "crash_log.txt"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        targets.append(os.path.join(os.path.expanduser("~"), "crash_log.txt"))
+    except Exception:  # noqa: BLE001
+        pass
+
+    for path in targets:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(content)
+            return path
+        except OSError:
+            continue
+    return ""
+
+
 if __name__ == "__main__":
-    ImageNoteApp().run()
+    try:
+        ImageNoteApp().run()
+    except Exception:  # noqa: BLE001
+        # 崩溃前把完整堆栈写入应用可写目录，便于无 PC 时排查
+        _write_crash_log(traceback.format_exc())
+        raise
