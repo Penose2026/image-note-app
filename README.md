@@ -56,8 +56,7 @@ image-note-app/                     # 解压后即 GitHub 仓库根目录
 ├── LICENSE
 ├── README.md                       # 本文件
 ├── assets/
-│   └── fonts/
-│       └── README.txt              # 可选：放置中文字体
+│   └── README.txt                  # 可选：放置中文字体
 ├── scripts/
 │   ├── download_ocr_assets.sh      # 可选：OCR 资源 / 字体获取说明
 │   └── package_zip.sh              # 本地打包 zip 命令
