@@ -46,7 +46,6 @@ jobs:
           # 设置环境变量，防止 buildozer 重新下载损坏的 sdk
           export ANDROID_HOME="$ANDROID_HOME"
           export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
-          buildozer android clean
           buildozer -v android debug
 
       - name: Show build output
