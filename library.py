@@ -1,0 +1,300 @@
+"""图片库界面：按学科筛选、搜索、上传、浏览。"""
+import os
+
+from kivy.clock import Clock
+from kivy.graphics import Color, Rectangle
+from kivy.metrics import dp, sp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.filechooser import FileChooserListView
+from kivy.uix.popup import Popup
+from kivy.uix.screenmanager import Screen
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
+
+from .. import android_utils, backup, config, db as dbmod, importer
+from . import theme
+from .widgets import ImageCard, TouchButton, make_label
+
+
+class LibraryScreen(Screen):
+    def __init__(self, database: "dbmod.Database", on_open_image=None, **kw):
+        super().__init__(name="library", **kw)
+        self.db = database
+        self.on_open_image = on_open_image
+        self.current_subject = "全部"
+        self.current_keyword = ""
+        self._subject_buttons = {}
+
+        root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8),
+                         size_hint=(1, 1))
+        with root.canvas.before:
+            Color(*theme.COLOR_BG)
+            self._bg = Rectangle(pos=root.pos, size=root.size)
+        root.bind(pos=self._sync_bg, size=self._sync_bg)
+        self._root = root
+
+        root.add_widget(self._build_topbar())
+        root.add_widget(self._build_subject_bar())
+        root.add_widget(self._build_grid())
+        self.add_widget(root)
+
+        Clock.schedule_once(lambda *_: self.refresh(), 0)
+
+    # ---------------------------------------------------------------- UI
+    def _sync_bg(self, *a):
+        self._bg.pos = self._root.pos
+        self._bg.size = self._root.size
+
+    def _build_topbar(self):
+        bar = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(52), spacing=dp(8))
+        title = make_label("图片笔记", bold=True, font_size=sp(22), size_hint_x=None, width=dp(130))
+        bar.add_widget(title)
+
+        self.search = TextInput(
+            hint_text="搜索标题或识别文字…", multiline=False, size_hint_y=None, height=dp(44),
+            background_color=theme.COLOR_PANEL_ALT, foreground_color=theme.COLOR_TEXT,
+            cursor_color=theme.COLOR_ACCENT, padding=[dp(10), dp(8)], font_size=sp(15),
+        )
+        self.search.bind(text=self._on_search)
+        bar.add_widget(self.search)
+
+        upload = TouchButton(text="上传图片", bg=theme.COLOR_ACCENT, size_hint_x=None, width=dp(120))
+        upload.bind(on_release=lambda *_: self.open_picker())
+        bar.add_widget(upload)
+
+        refresh = TouchButton(text="刷新", size_hint_x=None, width=dp(80))
+        refresh.bind(on_release=lambda *_: self.refresh())
+        bar.add_widget(refresh)
+
+        backup_btn = TouchButton(text="备份", size_hint_x=None, width=dp(80))
+        backup_btn.bind(on_release=lambda *_: self._do_backup())
+        bar.add_widget(backup_btn)
+
+        restore_btn = TouchButton(text="恢复", size_hint_x=None, width=dp(80))
+        restore_btn.bind(on_release=lambda *_: self._restore())
+        bar.add_widget(restore_btn)
+        return bar
+
+    # ---------------------------------------------------------------- 备份
+    def _do_backup(self):
+        """导出备份：先用系统选择器（SAF）让用户选择保存位置（用户可见）。
+
+        Android 11+ 普通应用无法任意写共享存储，SAF 是官方推荐做法；系统选择器不可用时
+        回退到应用外部私有目录（Android/data/<包名>/files/backup）。
+        """
+        path = backup.export_backup()
+        if not path:
+            self._toast("备份失败，请检查存储空间。")
+            return
+        if android_utils.is_android():
+            # 系统选择器：成功/失败/取消统一由回调提示，避免重复弹窗
+            android_utils.export_via_saf(path, os.path.basename(path), "application/zip",
+                                         self._on_backup_exported)
+            return
+        # 非安卓：直接落在可访问的导出目录
+        self._toast(f"备份已导出：\n{path}")
+
+    def _on_backup_exported(self, ok):
+        if ok:
+            self._toast("备份已导出到你选择的位置。")
+        else:
+            self._toast("导出已取消或失败。若无法选择位置，可在 "
+                        "Android/data/<包名>/files/backup 下找到备份文件。")
+
+    # ---------------------------------------------------------------- 恢复
+    def _restore(self):
+        """从备份 zip 恢复数据：先关库再覆盖，最后重新打开。"""
+        if not android_utils.is_android():
+            self._toast("恢复功能依赖系统文件选择器，仅在安卓端可用。")
+            return
+        # 用 */* 而非 application/zip：部分文件管理器把 zip 报成 octet-stream，
+        # 限定 MIME 会导致备份文件在选择器中不可见。
+        if not android_utils.pick_file(self._on_restore_picked, mime="*/*"):
+            self._toast("无法打开系统文件选择器，请稍后重试。")
+
+    def _on_restore_picked(self, zip_path):
+        if not zip_path:
+            return  # 用户取消
+        ok = False
+        try:
+            # 关闭数据库连接，释放文件句柄，允许 import_backup 覆盖数据库文件
+            self.db.close()
+            ok = backup.import_backup(zip_path)
+        except Exception:  # noqa: BLE001
+            ok = False
+        finally:
+            # 无论成败都要重新打开连接，保证应用可继续使用
+            try:
+                self.db.reopen()
+            except Exception:  # noqa: BLE001
+                pass
+            # 清理系统选择器拷回的临时 zip
+            try:
+                if os.path.dirname(zip_path) == config.get_tmp_dir() and os.path.exists(zip_path):
+                    os.remove(zip_path)
+            except OSError:
+                pass
+        if ok:
+            self.refresh()
+            self._toast("恢复完成，已重新加载数据。")
+        else:
+            self._toast("恢复失败，请确认选择的是本应用的备份 zip。")
+
+    def _build_subject_bar(self):
+        bar = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(50), spacing=dp(8))
+        for subj in ["全部"] + config.SUBJECTS:
+            btn = TouchButton(text=subj, size_hint_x=None, width=dp(84), height=dp(42))
+            btn.bind(on_release=lambda inst, s=subj: self.set_subject(s))
+            self._subject_buttons[subj] = btn
+            bar.add_widget(btn)
+        bar.add_widget(BoxLayout())  # 占位撑开
+        return bar
+
+    def _build_grid(self):
+        self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        self.grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10))
+        self.grid.bind(minimum_height=self.grid.setter("height"))
+        self.scroll.add_widget(self.grid)
+        self.scroll.bind(width=self._relayout_grid)
+        self.empty = make_label("还没有图片，点右上角「上传图片」开始。",
+                                color=theme.COLOR_MUTED, halign="center", size_hint_y=None,
+                                height=dp(80))
+        return self.scroll
+
+    def _relayout_grid(self, *a):
+        self._rebuild_grid()
+
+    # ------------------------------------------------------------- 数据
+    def set_subject(self, subject):
+        self.current_subject = subject
+        for name, btn in self._subject_buttons.items():
+            btn.set_bg(theme.COLOR_ACCENT if name == subject else theme.COLOR_PANEL_ALT)
+        self.refresh()
+
+    def _on_search(self, inst, value):
+        self.current_keyword = value.strip()
+        self.refresh()
+
+    def refresh(self):
+        self._rebuild_grid()
+
+    def _rebuild_grid(self):
+        self.grid.clear_widgets()
+        records = self.db.list_images(subject=self.current_subject, keyword=self.current_keyword)
+        for rec in records:
+            rec["_thumb"] = importer.ensure_thumbnail(rec["file_path"]) if os.path.exists(rec["file_path"]) else None
+        if not records:
+            self.grid.add_widget(self.empty)
+            return
+
+        width = self.scroll.width or 900
+        cols = max(2, int(width // dp(240)))
+        for i in range(0, len(records), cols):
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(214),
+                            spacing=dp(10))
+            for rec in records[i:i + cols]:
+                card = ImageCard(rec, on_open=self._open)
+                card.size_hint_x = 1
+                row.add_widget(card)
+            # 补齐占位，保证左对齐
+            for _ in range(cols - len(records[i:i + cols])):
+                row.add_widget(BoxLayout())
+            self.grid.add_widget(row)
+
+    def _open(self, image_id):
+        if self.on_open_image:
+            self.on_open_image(image_id)
+
+    # ------------------------------------------------------------- 上传
+    def _default_picker_path(self):
+        for p in ("/storage/emulated/0/DCIM", "/storage/emulated/0/Pictures",
+                  "/storage/emulated/0/Download", "/storage/emulated/0", os.path.expanduser("~")):
+            if os.path.isdir(p):
+                return p
+        return os.path.expanduser("~")
+
+    def open_picker(self):
+        """上传图片：优先用安卓系统选择器（SAF），并处理存储权限结果。"""
+        android_utils.request_storage_permissions(self._after_permission)
+
+    def _after_permission(self, permissions, grants):
+        # 系统选择器（SAF）本身不需要存储权限：无论是否授权都能选文件。
+        # 权限仅用于「直读存储路径」的兜底场景；非安卓或 SAF 不可用时回退到自绘选择器。
+        if android_utils.is_android():
+            if android_utils.pick_file(self._on_picked, mime="image/*"):
+                return
+        self._open_fallback_picker()
+
+    def _on_picked(self, src_path):
+        if not src_path:
+            return  # 用户取消或拷贝失败（失败详情由 _import 统一提示）
+        try:
+            self._import(src_path)
+        finally:
+            # 清理系统选择器拷回的临时文件
+            try:
+                if os.path.dirname(src_path) == config.get_tmp_dir() and os.path.exists(src_path):
+                    os.remove(src_path)
+            except OSError:
+                pass
+
+    def _open_fallback_picker(self):
+        """非安卓 / SAF 不可用时的自绘文件浏览器（桌面调试用）。"""
+        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        fc = FileChooserListView(
+            path=self._default_picker_path(),
+            filters=["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"],
+        )
+        content.add_widget(fc)
+
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(52), spacing=dp(10))
+        cancel = TouchButton(text="取消")
+        choose = TouchButton(text="选择此图片", bg=theme.COLOR_ACCENT)
+        actions.add_widget(cancel)
+        actions.add_widget(choose)
+        content.add_widget(actions)
+
+        popup = Popup(title="选择图片", content=content, size_hint=(0.94, 0.94),
+                      title_color=theme.COLOR_TEXT, separator_color=theme.COLOR_ACCENT)
+        popup.background_color = theme.COLOR_PANEL
+        cancel.bind(on_release=lambda *_: popup.dismiss())
+
+        def _choose(*a):
+            if not fc.selection:
+                return
+            src = fc.selection[0]
+            popup.dismiss()
+            Clock.schedule_once(lambda *_: self._import(src), 0.1)
+
+        choose.bind(on_release=_choose)
+        popup.open()
+
+    def _import(self, src_path):
+        """导入图片：复制到私有目录并写入数据库。
+
+        复制过程包裹 try/except，任何失败都弹 toast 提示，不使界面崩溃（item 5）。
+        """
+        try:
+            if not importer.is_supported(src_path):
+                self._toast("不支持的图片格式")
+                return
+            dst = importer.import_image(src_path)
+            if not dst:
+                self._toast("导入失败，请检查文件是否可读或存储空间是否充足")
+                return
+            title = os.path.splitext(os.path.basename(src_path))[0]
+            self.db.add_image(
+                title=title,
+                subject=self.current_subject if self.current_subject != "全部" else config.DEFAULT_SUBJECT,
+                file_path=dst,
+            )
+            self.refresh()
+        except Exception as exc:  # noqa: BLE001
+            self._toast(f"导入失败：{exc}")
+
+    def _toast(self, msg):
+        popup = Popup(title="提示", content=make_label(msg, halign="center"),
+                      size_hint=(0.6, 0.3), title_color=theme.COLOR_TEXT,
+                      separator_color=theme.COLOR_ACCENT)
+        popup.background_color = theme.COLOR_PANEL
+        popup.open()

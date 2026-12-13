@@ -1,0 +1,211 @@
+"""SQLite 数据访问层。
+
+表结构：
+  images  : 图片元数据（标题、学科、路径、上传时间、整图 OCR 文本）
+  regions : 标注框（相对于图片的归一化坐标 0~1，y 轴自下向上）
+  notes   : 笔记（与 region 一对一，支持收起状态）
+
+删除 image 会通过外键级联删除其 regions 与 notes；
+删除 region 会级联删除其 note。
+"""
+import os
+import sqlite3
+import threading
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from . import config
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS images (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT    NOT NULL DEFAULT '',
+    subject     TEXT    NOT NULL DEFAULT '未分类',
+    file_path   TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    ocr_text    TEXT    NOT NULL DEFAULT '',
+    ocr_meta    TEXT    NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS regions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id    INTEGER NOT NULL,
+    x           REAL    NOT NULL,
+    y           REAL    NOT NULL,
+    w           REAL    NOT NULL,
+    h           REAL    NOT NULL,
+    label       TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL,
+    FOREIGN KEY (image_id) REFERENCES images(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    region_id   INTEGER NOT NULL,
+    content     TEXT    NOT NULL DEFAULT '',
+    collapsed   INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT    NOT NULL,
+    updated_at  TEXT    NOT NULL,
+    FOREIGN KEY (region_id) REFERENCES regions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_images_subject ON images(subject);
+CREATE INDEX IF NOT EXISTS idx_regions_image  ON regions(image_id);
+CREATE INDEX IF NOT EXISTS idx_notes_region   ON notes(region_id);
+"""
+
+
+class Database:
+    """线程安全的轻量 SQLite 封装（应用规模小，使用单连接 + 锁即可）。"""
+
+    def __init__(self, path: Optional[str] = None):
+        self.path = path or config.get_db_path()
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        with self._lock:
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    # ---------------------------------------------------------------- 通用
+    def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            self._conn.commit()
+            return cur
+
+    def _query(self, sql: str, params: tuple = ()) -> List[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def reopen(self) -> None:
+        """关闭并重新打开连接。
+
+        用于「恢复备份」：先 close() 释放文件句柄，让 import_backup() 覆盖数据库文件，
+        再 reopen() 重新读到恢复后的数据。
+        """
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._conn = sqlite3.connect(self.path, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    # -------------------------------------------------------------- images
+    def add_image(self, title: str, subject: str, file_path: str) -> int:
+        cur = self._exec(
+            "INSERT INTO images (title, subject, file_path, created_at) VALUES (?,?,?,?)",
+            (title, subject, file_path, _now()),
+        )
+        return int(cur.lastrowid)
+
+    def list_images(self, subject: Optional[str] = None, keyword: str = "") -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM images"
+        where, params = [], []
+        if subject and subject != "全部":
+            where.append("subject = ?")
+            params.append(subject)
+        if keyword:
+            where.append("(title LIKE ? OR ocr_text LIKE ?)")
+            params.extend([f"%{keyword}%", f"%{keyword}%"])
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY datetime(created_at) DESC, id DESC"
+        return [dict(r) for r in self._query(sql, tuple(params))]
+
+    def get_image(self, image_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._query("SELECT * FROM images WHERE id = ?", (image_id,))
+        return dict(rows[0]) if rows else None
+
+    def update_image(self, image_id: int, **fields: Any) -> None:
+        allowed = {"title", "subject", "ocr_text", "ocr_meta", "file_path"}
+        keys = [k for k in fields if k in allowed]
+        if not keys:
+            return
+        sets = ", ".join(f"{k} = ?" for k in keys)
+        self._exec(
+            f"UPDATE images SET {sets} WHERE id = ?",
+            tuple(fields[k] for k in keys) + (image_id,),
+        )
+
+    def delete_image(self, image_id: int) -> None:
+        """删除图片记录（连同标注框与笔记，由外键级联完成）。"""
+        self._exec("DELETE FROM images WHERE id = ?", (image_id,))
+
+    # ------------------------------------------------------------- regions
+    def add_region(self, image_id: int, x: float, y: float, w: float, h: float, label: str = "") -> int:
+        cur = self._exec(
+            "INSERT INTO regions (image_id, x, y, w, h, label, created_at) VALUES (?,?,?,?,?,?,?)",
+            (image_id, x, y, w, h, label, _now()),
+        )
+        return int(cur.lastrowid)
+
+    def list_regions(self, image_id: int) -> List[Dict[str, Any]]:
+        return [
+            dict(r)
+            for r in self._query(
+                "SELECT * FROM regions WHERE image_id = ? ORDER BY id ASC", (image_id,)
+            )
+        ]
+
+    def update_region(self, region_id: int, **fields: Any) -> None:
+        allowed = {"x", "y", "w", "h", "label"}
+        keys = [k for k in fields if k in allowed]
+        if not keys:
+            return
+        sets = ", ".join(f"{k} = ?" for k in keys)
+        self._exec(
+            f"UPDATE regions SET {sets} WHERE id = ?",
+            tuple(fields[k] for k in keys) + (region_id,),
+        )
+
+    def delete_region(self, region_id: int) -> None:
+        self._exec("DELETE FROM regions WHERE id = ?", (region_id,))
+
+    # --------------------------------------------------------------- notes
+    def add_note(self, region_id: int, content: str = "") -> int:
+        cur = self._exec(
+            "INSERT INTO notes (region_id, content, created_at, updated_at) VALUES (?,?,?,?)",
+            (region_id, content, _now(), _now()),
+        )
+        return int(cur.lastrowid)
+
+    def get_note_for_region(self, region_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM notes WHERE region_id = ? ORDER BY id ASC LIMIT 1", (region_id,)
+        )
+        return dict(rows[0]) if rows else None
+
+    def update_note(self, note_id: int, content: Optional[str] = None, collapsed: Optional[bool] = None) -> None:
+        sets, params = [], []
+        if content is not None:
+            sets.append("content = ?")
+            params.append(content)
+        if collapsed is not None:
+            sets.append("collapsed = ?")
+            params.append(1 if collapsed else 0)
+        if not sets:
+            return
+        sets.append("updated_at = ?")
+        params.append(_now())
+        params.append(note_id)
+        self._exec(f"UPDATE notes SET {', '.join(sets)} WHERE id = ?", tuple(params))
+
+    def delete_note(self, note_id: int) -> None:
+        self._exec("DELETE FROM notes WHERE id = ?", (note_id,))
+
+    # ------------------------------------------------------------ 统计
+    def subject_counts(self) -> Dict[str, int]:
+        rows = self._query("SELECT subject, COUNT(*) AS n FROM images GROUP BY subject")
+        return {r["subject"]: r["n"] for r in rows}
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")

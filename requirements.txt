@@ -1,0 +1,10 @@
+# 桌面 / Termux 直接运行所需依赖（pip install -r requirements.txt）
+# 注意：APK 构建依赖见 buildozer.spec 的 requirements 字段，二者不同。
+
+kivy>=2.2.0
+Pillow>=9.0.0
+numpy>=1.21.0
+
+# 可选：离线 OCR（需系统已安装 tesseract 可执行文件 + 中文语言包）
+# Termux: pkg install tesseract tesseract-lang
+pytesseract>=0.3.10

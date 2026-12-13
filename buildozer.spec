@@ -1,0 +1,49 @@
+[app]
+
+# 应用基本信息
+title = 图片笔记
+package.name = imagenotes
+package.domain = org.imagenotes
+
+# 源码目录（仓库根目录即源码目录）
+source.dir = .
+source.include_exts = py,png,jpg,jpeg,kv,atlas,json,txt,ttf,otf,md,so
+# 不打包进 APK 的目录（保持体积精简）
+source.exclude_dirs = .git,.github,scripts,termux,bin,.buildozer,__pycache__,data
+
+version = 1.0.0
+
+# 依赖：均为 python-for-android 官方 recipe，可离线打包
+requirements = python3,kivy==2.3.0,pillow,numpy
+
+# 图标（可选，取消注释并放入 PNG 即可）
+# icon.filename = %(source.dir)s/assets/icon.png
+
+orientation = landscape
+fullscreen = 1
+
+# 预设启动背景色（深色，与主题一致）
+android.presplash_color = #16171A
+
+# ------------------------------------------------------------------ Android
+android.api = 33
+android.minapi = 24
+android.ndk = 25b
+android.archs = arm64-v8a, armeabi-v7a
+
+# 自动接受 SDK 许可（CI 必需）
+android.accept_sdk_license = True
+android.enable_androidx = True
+
+# 运行时权限：读取相册图片
+android.permissions = READ_MEDIA_IMAGES,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
+
+# 允许 adb backup（便于导出私有目录数据，可选）
+android.allow_backup = True
+
+# 屏幕方向变化时保留 Activity（配合横屏使用）
+android.adaptive_icon = False
+
+[buildozer]
+log_level = 2
+warn_on_root = 1
