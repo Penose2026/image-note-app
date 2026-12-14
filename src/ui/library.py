@@ -24,6 +24,7 @@ class LibraryScreen(Screen):
         self.current_subject = "全部"
         self.current_keyword = ""
         self._subject_buttons = {}
+        self._drawer_expanded = False
 
         root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8),
                          size_hint=(1, 1))
@@ -34,8 +35,13 @@ class LibraryScreen(Screen):
         self._root = root
 
         root.add_widget(self._build_topbar())
-        root.add_widget(self._build_subject_bar())
-        root.add_widget(self._build_grid())
+        content = BoxLayout(orientation="horizontal", spacing=dp(8))
+        content.add_widget(self._build_drawer())
+        library = BoxLayout(orientation="vertical", spacing=dp(8))
+        library.add_widget(self._build_subject_bar())
+        library.add_widget(self._build_grid())
+        content.add_widget(library)
+        root.add_widget(content)
         self.add_widget(root)
 
         Clock.schedule_once(lambda *_: self.refresh(), 0)
@@ -66,14 +72,33 @@ class LibraryScreen(Screen):
         refresh.bind(on_release=lambda *_: self.refresh())
         bar.add_widget(refresh)
 
-        backup_btn = TouchButton(text="备份", size_hint_x=None, width=dp(80))
-        backup_btn.bind(on_release=lambda *_: self._do_backup())
-        bar.add_widget(backup_btn)
-
-        restore_btn = TouchButton(text="恢复", size_hint_x=None, width=dp(80))
-        restore_btn.bind(on_release=lambda *_: self._restore())
-        bar.add_widget(restore_btn)
         return bar
+
+    def _build_drawer(self):
+        self._drawer = BoxLayout(orientation="vertical", size_hint_x=None, width=dp(48),
+                                 spacing=dp(8))
+        self._drawer_toggle = TouchButton(text="›", size_hint_x=1, size_hint_y=None,
+                                          height=dp(48))
+        self._drawer_toggle.bind(on_release=lambda *_: self._toggle_drawer())
+        self._drawer.add_widget(self._drawer_toggle)
+
+        self._backup_button = TouchButton(text="💾", size_hint_x=1, size_hint_y=None,
+                                          height=dp(48))
+        self._backup_button.bind(on_release=lambda *_: self._do_backup())
+        self._drawer.add_widget(self._backup_button)
+
+        self._restore_button = TouchButton(text="📂", size_hint_x=1, size_hint_y=None,
+                                           height=dp(48))
+        self._restore_button.bind(on_release=lambda *_: self._restore())
+        self._drawer.add_widget(self._restore_button)
+        return self._drawer
+
+    def _toggle_drawer(self):
+        self._drawer_expanded = not self._drawer_expanded
+        self._drawer.width = dp(136 if self._drawer_expanded else 48)
+        self._drawer_toggle.text = "‹" if self._drawer_expanded else "›"
+        self._backup_button.text = "💾 备份" if self._drawer_expanded else "💾"
+        self._restore_button.text = "📂 恢复" if self._drawer_expanded else "📂"
 
     # ---------------------------------------------------------------- 备份
     def _do_backup(self):
