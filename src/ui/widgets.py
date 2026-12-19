@@ -53,12 +53,13 @@ class TouchButton(Button):
 class ImageCard(ButtonBehavior, BoxLayout):
     """图片卡片（缩略图 + 标题 + 学科/时间）。点击打开查看。"""
 
-    def __init__(self, image_rec, on_open=None, **kw):
+    def __init__(self, image_rec, on_open=None, on_edit=None, **kw):
         super().__init__(orientation="vertical", padding=dp(8), spacing=dp(6), **kw)
         self.image_rec = image_rec
         self.on_open = on_open
+        self.on_edit = on_edit
         self.size_hint_y = None
-        self.height = dp(210)
+        self.height = dp(230)
         with self.canvas.before:
             Color(*theme.COLOR_PANEL)
             self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(10)])
@@ -75,7 +76,10 @@ class ImageCard(ButtonBehavior, BoxLayout):
         title.shorten_from = "right"
         self.add_widget(title)
 
-        meta = make_label(f"{image_rec.get('subject', '未分类')} · {image_rec.get('created_at', '')}",
+        subject = image_rec.get("subject", "未分类")
+        sub_field = image_rec.get("sub_field") or ""
+        category = f"{subject} · {sub_field}" if sub_field else subject
+        meta = make_label(f"{category} · {image_rec.get('created_at', '')}",
                           color=theme.COLOR_MUTED, font_size=sp(13), size_hint_y=None, height=dp(22))
         self.add_widget(meta)
 
@@ -83,6 +87,14 @@ class ImageCard(ButtonBehavior, BoxLayout):
             flag = make_label("已识别文字", color=theme.COLOR_ACCENT, font_size=sp(12),
                               size_hint_y=None, height=dp(18))
             self.add_widget(flag)
+
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(34))
+        edit = TouchButton(text="编辑", size_hint_x=None, size_hint_y=None,
+                           width=dp(72), height=dp(32))
+        edit.bind(on_release=lambda *_: self.on_edit and self.on_edit(self.image_rec["id"]))
+        actions.add_widget(edit)
+        actions.add_widget(BoxLayout())
+        self.add_widget(actions)
 
     def _sync(self, *a):
         self._rect.pos = self.pos

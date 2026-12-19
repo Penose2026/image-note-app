@@ -2,13 +2,16 @@
 import os
 
 from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
+from kivy.logger import Logger
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from .. import android_utils, backup, config, db as dbmod, importer
@@ -215,10 +218,10 @@ class LibraryScreen(Screen):
         width = self.scroll.width or 900
         cols = max(2, int(width // dp(240)))
         for i in range(0, len(records), cols):
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(214),
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(234),
                             spacing=dp(10))
             for rec in records[i:i + cols]:
-                card = ImageCard(rec, on_open=self._open)
+                card = ImageCard(rec, on_open=self._open, on_edit=self._edit_metadata)
                 card.size_hint_x = 1
                 row.add_widget(card)
             # 补齐占位，保证左对齐
@@ -229,6 +232,147 @@ class LibraryScreen(Screen):
     def _open(self, image_id):
         if self.on_open_image:
             self.on_open_image(image_id)
+
+    def _edit_metadata(self, image_id):
+        try:
+            image = self.db.get_image(image_id)
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("LibraryScreen", "Failed to load image for metadata editor")
+            self._toast(f"读取图片信息失败：{exc}")
+            return
+        if not image:
+            self._toast("图片不存在，无法编辑。")
+            return
+
+        try:
+            popup_height = min(dp(360), Window.height * 0.85)
+            content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
+            fields = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+            fields.bind(minimum_height=fields.setter("height"))
+
+            fields.add_widget(make_label("学科", size_hint_y=None, height=dp(24)))
+            subject = Spinner(
+                text=image.get("subject") or config.DEFAULT_SUBJECT,
+                values=tuple(config.SUBJECTS),
+                size_hint_y=None,
+                height=dp(48),
+            )
+            fields.add_widget(subject)
+
+            fields.add_widget(make_label("分支领域", size_hint_y=None, height=dp(24)))
+            sub_field = TextInput(
+                text=image.get("sub_field") or "",
+                hint_text="输入分支领域",
+                multiline=False,
+                size_hint_y=None,
+                height=dp(52),
+                background_color=theme.COLOR_PANEL_ALT,
+                foreground_color=theme.COLOR_TEXT,
+                cursor_color=theme.COLOR_ACCENT,
+                padding=[dp(10), dp(8)],
+                font_size=sp(15),
+            )
+            fields.add_widget(sub_field)
+
+            chip_scroll = ScrollView(
+                size_hint_y=None, height=dp(48), do_scroll_x=True, do_scroll_y=False
+            )
+            chips = BoxLayout(
+                orientation="horizontal", size_hint=(None, None), height=dp(40),
+                spacing=dp(6),
+            )
+            chips.bind(minimum_width=chips.setter("width"))
+            chip_scroll.add_widget(chips)
+            fields.add_widget(chip_scroll)
+
+            def refresh_sub_field_chips(selected_subject):
+                try:
+                    chips.clear_widgets()
+                    for name in self.db.list_sub_fields(selected_subject):
+                        chip = TouchButton(
+                            text=name, size_hint_x=None, size_hint_y=None,
+                            width=max(dp(88), dp(24) + len(name) * sp(9)),
+                            height=dp(40),
+                        )
+                        chip.bind(
+                            on_release=lambda _, value=name: setattr(sub_field, "text", value)
+                        )
+                        chips.add_widget(chip)
+                except Exception as exc:  # noqa: BLE001
+                    Logger.exception("LibraryScreen", "Failed to load saved sub-fields")
+                    self._toast(f"读取已保存分支失败：{exc}")
+
+            subject.bind(text=lambda _, value: refresh_sub_field_chips(value))
+            refresh_sub_field_chips(subject.text)
+
+            field_scroll = ScrollView(
+                size_hint_y=None,
+                height=max(dp(1), popup_height - dp(128)),
+                do_scroll_x=False,
+            )
+            field_scroll.add_widget(fields)
+            content.add_widget(field_scroll)
+
+            actions = BoxLayout(
+                orientation="horizontal", spacing=dp(8),
+                size_hint_y=None, height=dp(48),
+            )
+            cancel = TouchButton(text="取消", size_hint_y=None, height=dp(48))
+            confirm = TouchButton(
+                text="保存", bg=theme.COLOR_ACCENT,
+                size_hint_y=None, height=dp(48),
+            )
+            actions.add_widget(cancel)
+            actions.add_widget(confirm)
+            content.add_widget(actions)
+
+            popup = Popup(
+                title="编辑图片信息",
+                content=content,
+                size_hint=(None, None),
+                size=(
+                    min(dp(480), Window.width * 0.9),
+                    popup_height,
+                ),
+                auto_dismiss=False,
+                title_color=theme.COLOR_TEXT,
+                separator_color=theme.COLOR_ACCENT,
+            )
+            popup.background_color = theme.COLOR_PANEL
+
+            def close_popup(*_):
+                try:
+                    popup.dismiss()
+                except Exception:
+                    Logger.exception("LibraryScreen", "Failed to close metadata editor")
+                    self._toast("关闭编辑窗口失败。")
+
+            def save_metadata(*_):
+                try:
+                    selected_subject = subject.text.strip()
+                    selected_sub_field = sub_field.text.strip()
+                    if not selected_subject:
+                        self._toast("请选择学科。")
+                        return
+                    if selected_sub_field:
+                        self.db.add_sub_field(selected_subject, selected_sub_field)
+                    self.db.update_image(
+                        image_id,
+                        subject=selected_subject,
+                        sub_field=selected_sub_field,
+                    )
+                    popup.dismiss()
+                    self.refresh()
+                except Exception as exc:  # noqa: BLE001
+                    Logger.exception("LibraryScreen", "Failed to save image metadata")
+                    self._toast(f"保存图片信息失败：{exc}")
+
+            cancel.bind(on_release=close_popup)
+            confirm.bind(on_release=save_metadata)
+            popup.open()
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("LibraryScreen", "Failed to open metadata editor")
+            self._toast(f"打开编辑窗口失败：{exc}")
 
     # ------------------------------------------------------------- 上传
     def _default_picker_path(self):
