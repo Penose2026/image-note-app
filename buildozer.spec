@@ -31,6 +31,10 @@ android.build_tools = 33.0.2
 android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a
+android.signing.debug_store = /home/runner/work/image-note-app/image-note-app/ci/debug.keystore
+android.signing.debug_store_pass = android
+android.signing.debug_key_alias = androiddebugkey
+android.signing.debug_key_pass = android
 
 # 自动接受 SDK 许可（CI 必需）
 android.accept_sdk_license = True
