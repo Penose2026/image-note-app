@@ -26,8 +26,10 @@ class LibraryScreen(Screen):
         self.on_open_image = on_open_image
         self.current_subject = "全部"
         self.current_keyword = ""
+        self.current_sub_field = ""
         self._subject_buttons = {}
         self._drawer_expanded = False
+        self._updating_sub_field_filter = False
 
         root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8),
                          size_hint=(1, 1))
@@ -42,6 +44,7 @@ class LibraryScreen(Screen):
         content.add_widget(self._build_drawer())
         library = BoxLayout(orientation="vertical", spacing=dp(8))
         library.add_widget(self._build_subject_bar())
+        library.add_widget(self._build_sub_field_filter())
         library.add_widget(self._build_grid())
         content.add_widget(library)
         root.add_widget(content)
@@ -178,6 +181,26 @@ class LibraryScreen(Screen):
         bar.add_widget(BoxLayout())  # 占位撑开
         return bar
 
+    def _build_sub_field_filter(self):
+        row = BoxLayout(
+            orientation="horizontal", size_hint_y=None, height=dp(44),
+            spacing=dp(8),
+        )
+        label = make_label(
+            "分支领域", size_hint_x=None, width=dp(80),
+            size_hint_y=None, height=dp(44),
+        )
+        self.sub_field_filter = Spinner(
+            text="全部分支",
+            values=("全部分支",),
+            size_hint_y=None,
+            height=dp(44),
+        )
+        self.sub_field_filter.bind(text=self._on_sub_field_filter)
+        row.add_widget(label)
+        row.add_widget(self.sub_field_filter)
+        return row
+
     def _build_grid(self):
         self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
         self.grid = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10))
@@ -197,6 +220,34 @@ class LibraryScreen(Screen):
         self.current_subject = subject
         for name, btn in self._subject_buttons.items():
             btn.set_bg(theme.COLOR_ACCENT if name == subject else theme.COLOR_PANEL_ALT)
+        self._refresh_sub_field_options(subject)
+        self.refresh()
+
+    def _refresh_sub_field_options(self, subject):
+        try:
+            # "全部" keeps only the all-sub-fields option, avoiding a mixed list
+            # whose names may belong to different subjects.
+            names = [] if subject == "全部" else self.db.list_sub_fields(subject)
+            valid_names = set(names)
+            if self.current_sub_field not in valid_names:
+                self.current_sub_field = ""
+            self._updating_sub_field_filter = True
+            self.sub_field_filter.values = ("全部分支", *names)
+            self.sub_field_filter.text = self.current_sub_field or "全部分支"
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("LibraryScreen", "Failed to refresh sub-field filter options")
+            self._toast(f"加载分支筛选失败：{exc}")
+            self.current_sub_field = ""
+            self._updating_sub_field_filter = True
+            self.sub_field_filter.values = ("全部分支",)
+            self.sub_field_filter.text = "全部分支"
+        finally:
+            self._updating_sub_field_filter = False
+
+    def _on_sub_field_filter(self, _, value):
+        if self._updating_sub_field_filter:
+            return
+        self.current_sub_field = "" if value == "全部分支" else value
         self.refresh()
 
     def _on_search(self, inst, value):
@@ -207,27 +258,38 @@ class LibraryScreen(Screen):
         self._rebuild_grid()
 
     def _rebuild_grid(self):
-        self.grid.clear_widgets()
-        records = self.db.list_images(subject=self.current_subject, keyword=self.current_keyword)
-        for rec in records:
-            rec["_thumb"] = importer.ensure_thumbnail(rec["file_path"]) if os.path.exists(rec["file_path"]) else None
-        if not records:
-            self.grid.add_widget(self.empty)
-            return
+        try:
+            self.grid.clear_widgets()
+            records = self.db.list_images(
+                subject=self.current_subject,
+                keyword=self.current_keyword,
+                sub_field=self.current_sub_field,
+            )
+            for rec in records:
+                rec["_thumb"] = (
+                    importer.ensure_thumbnail(rec["file_path"])
+                    if os.path.exists(rec["file_path"]) else None
+                )
+            if not records:
+                self.grid.add_widget(self.empty)
+                return
 
-        width = self.scroll.width or 900
-        cols = max(2, int(width // dp(240)))
-        for i in range(0, len(records), cols):
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(234),
-                            spacing=dp(10))
-            for rec in records[i:i + cols]:
-                card = ImageCard(rec, on_open=self._open, on_edit=self._edit_metadata)
-                card.size_hint_x = 1
-                row.add_widget(card)
-            # 补齐占位，保证左对齐
-            for _ in range(cols - len(records[i:i + cols])):
-                row.add_widget(BoxLayout())
-            self.grid.add_widget(row)
+            width = self.scroll.width or 900
+            cols = max(2, int(width // dp(240)))
+            for i in range(0, len(records), cols):
+                row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(234),
+                                spacing=dp(10))
+                for rec in records[i:i + cols]:
+                    card = ImageCard(rec, on_open=self._open, on_edit=self._edit_metadata)
+                    card.size_hint_x = 1
+                    row.add_widget(card)
+                # 补齐占位，保证左对齐
+                for _ in range(cols - len(records[i:i + cols])):
+                    row.add_widget(BoxLayout())
+                self.grid.add_widget(row)
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("LibraryScreen", "Failed to refresh image list")
+            self._toast(f"刷新图片列表失败：{exc}")
 
     def _open(self, image_id):
         if self.on_open_image:
