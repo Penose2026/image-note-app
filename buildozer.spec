@@ -1,8 +1,8 @@
 [app]
 
 # 应用基本信息
-title = 图片笔记
-package.name = imagenotes
+title = ImageNote Dev
+package.name = imagenotesdev
 package.domain = org.imagenotes
 
 # 源码目录（仓库根目录即源码目录）
