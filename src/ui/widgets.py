@@ -75,8 +75,14 @@ class ImageCard(ButtonBehavior, BoxLayout):
         title.shorten_from = "right"
         self.add_widget(title)
 
-        meta = make_label(f"{image_rec.get('subject', '未分类')} · {image_rec.get('created_at', '')}",
+        category = image_rec.get("subject", "未分类")
+        sub_field = image_rec.get("sub_field") or ""
+        if sub_field:
+            category += f" · {sub_field}"
+        meta = make_label(f"{category} · {image_rec.get('created_at', '')}",
                           color=theme.COLOR_MUTED, font_size=sp(13), size_hint_y=None, height=dp(22))
+        meta.shorten = True
+        meta.shorten_from = "right"
         self.add_widget(meta)
 
         if image_rec.get("ocr_text"):
