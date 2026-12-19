@@ -28,13 +28,7 @@ CREATE TABLE IF NOT EXISTS images (
     file_path   TEXT    NOT NULL,
     created_at  TEXT    NOT NULL,
     ocr_text    TEXT    NOT NULL DEFAULT '',
-    ocr_meta    TEXT    NOT NULL DEFAULT '',
-    sub_field   TEXT    NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS sub_fields (
-    subject     TEXT NOT NULL,
-    name        TEXT NOT NULL,
-    PRIMARY KEY (subject, name)
+    ocr_meta    TEXT    NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS regions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +70,6 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
         with self._lock:
             self._conn.executescript(_SCHEMA)
-            self._migrate_schema()
             self._conn.commit()
 
     # ---------------------------------------------------------------- 通用
@@ -89,14 +82,6 @@ class Database:
     def _query(self, sql: str, params: tuple = ()) -> List[sqlite3.Row]:
         with self._lock:
             return self._conn.execute(sql, params).fetchall()
-
-    def _migrate_schema(self) -> None:
-        try:
-            self._conn.execute(
-                "ALTER TABLE images ADD COLUMN sub_field TEXT NOT NULL DEFAULT ''"
-            )
-        except sqlite3.OperationalError:
-            pass
 
     def close(self) -> None:
         with self._lock:
@@ -117,48 +102,25 @@ class Database:
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.executescript(_SCHEMA)
-            self._migrate_schema()
             self._conn.commit()
 
     # -------------------------------------------------------------- images
-    def add_sub_field(self, subject: str, name: str) -> None:
-        subject, name = subject.strip(), name.strip()
-        if not subject or not name:
-            return
-        self._exec(
-            "INSERT OR IGNORE INTO sub_fields (subject, name) VALUES (?, ?)",
-            (subject, name),
-        )
-
-    def list_sub_fields(self, subject: str) -> List[str]:
-        rows = self._query(
-            "SELECT name FROM sub_fields WHERE subject = ? ORDER BY name",
-            (subject.strip(),),
-        )
-        return [row["name"] for row in rows]
-
-    def add_image(self, title: str, subject: str, file_path: str, sub_field: str = "") -> int:
+    def add_image(self, title: str, subject: str, file_path: str) -> int:
         cur = self._exec(
-            "INSERT INTO images (title, subject, file_path, created_at, sub_field) "
-            "VALUES (?,?,?,?,?)",
-            (title, subject, file_path, _now(), sub_field),
+            "INSERT INTO images (title, subject, file_path, created_at) VALUES (?,?,?,?)",
+            (title, subject, file_path, _now()),
         )
         return int(cur.lastrowid)
 
-    def list_images(
-        self, subject: Optional[str] = None, keyword: str = "", sub_field: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
+    def list_images(self, subject: Optional[str] = None, keyword: str = "") -> List[Dict[str, Any]]:
         sql = "SELECT * FROM images"
         where, params = [], []
         if subject and subject != "全部":
             where.append("subject = ?")
             params.append(subject)
         if keyword:
-            where.append("(title LIKE ? OR ocr_text LIKE ? OR COALESCE(sub_field, '') LIKE ?)")
-            params.extend([f"%{keyword}%"] * 3)
-        if sub_field and sub_field != "全部":
-            where.append("COALESCE(sub_field, '') = ?")
-            params.append(sub_field)
+            where.append("(title LIKE ? OR ocr_text LIKE ?)")
+            params.extend([f"%{keyword}%", f"%{keyword}%"])
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY datetime(created_at) DESC, id DESC"
@@ -169,7 +131,7 @@ class Database:
         return dict(rows[0]) if rows else None
 
     def update_image(self, image_id: int, **fields: Any) -> None:
-        allowed = {"title", "subject", "ocr_text", "ocr_meta", "file_path", "sub_field"}
+        allowed = {"title", "subject", "ocr_text", "ocr_meta", "file_path"}
         keys = [k for k in fields if k in allowed]
         if not keys:
             return

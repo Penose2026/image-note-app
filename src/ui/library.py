@@ -9,7 +9,6 @@ from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from .. import android_utils, backup, config, db as dbmod, importer
@@ -254,7 +253,15 @@ class LibraryScreen(Screen):
     def _on_picked(self, src_path):
         if not src_path:
             return  # 用户取消或拷贝失败（失败详情由 _import 统一提示）
-        self._import(src_path, cleanup_temp=True)
+        try:
+            self._import(src_path)
+        finally:
+            # 清理系统选择器拷回的临时文件
+            try:
+                if os.path.dirname(src_path) == config.get_tmp_dir() and os.path.exists(src_path):
+                    os.remove(src_path)
+            except OSError:
+                pass
 
     def _open_fallback_picker(self):
         """非安卓 / SAF 不可用时的自绘文件浏览器（桌面调试用）。"""
@@ -287,120 +294,28 @@ class LibraryScreen(Screen):
         choose.bind(on_release=_choose)
         popup.open()
 
-    def _import(self, src_path, cleanup_temp=False):
-        """Validate a selected image, then collect its metadata before saving."""
-        def cleanup():
-            if cleanup_temp and os.path.dirname(src_path) == config.get_tmp_dir() and os.path.exists(src_path):
-                try:
-                    os.remove(src_path)
-                except OSError:
-                    pass
+    def _import(self, src_path):
+        """导入图片：复制到私有目录并写入数据库。
 
+        复制过程包裹 try/except，任何失败都弹 toast 提示，不使界面崩溃（item 5）。
+        """
         try:
             if not importer.is_supported(src_path):
                 self._toast("不支持的图片格式")
-                cleanup()
                 return
-            self._open_upload_dialog(src_path, cleanup)
-        except Exception as exc:  # noqa: BLE001
-            self._toast(f"导入失败：{exc}")
-            cleanup()
-
-    def _open_upload_dialog(self, src_path, cleanup):
-        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
-        subject = self.current_subject
-        if not subject or subject == "全部" or subject not in config.SUBJECTS:
-            subject = config.DEFAULT_SUBJECT
-
-        content.add_widget(make_label("学科", size_hint_y=None, height=dp(24)))
-        subject_spinner = Spinner(
-            text=subject, values=tuple(config.SUBJECTS), size_hint_y=None, height=dp(48)
-        )
-        content.add_widget(subject_spinner)
-
-        content.add_widget(make_label("分支领域", size_hint_y=None, height=dp(24)))
-        initial_options = self.db.list_sub_fields(subject)
-        sub_spinner = Spinner(
-            text="选择已保存分支" if initial_options else "暂无已保存分支",
-            values=tuple(initial_options), size_hint_y=None, height=dp(48),
-        )
-        content.add_widget(sub_spinner)
-
-        sub_input = TextInput(
-            hint_text="输入或选择分支领域，例如：微积分", multiline=False,
-            size_hint_y=None, height=dp(56), background_color=theme.COLOR_PANEL_ALT,
-            foreground_color=theme.COLOR_TEXT, cursor_color=theme.COLOR_ACCENT,
-            padding=[dp(10), dp(8)], font_size=sp(15),
-        )
-        content.add_widget(sub_input)
-
-        def refresh_options(selected_subject):
-            options = self.db.list_sub_fields(selected_subject)
-            sub_spinner.values = tuple(options)
-            sub_spinner.text = "选择已保存分支" if options else "暂无已保存分支"
-
-        def on_sub_field(_, selected_name):
-            if selected_name in sub_spinner.values:
-                sub_input.text = selected_name
-
-        subject_spinner.bind(text=lambda _, value: refresh_options(value))
-        sub_spinner.bind(text=on_sub_field)
-
-        actions = BoxLayout(orientation="horizontal", spacing=dp(8),
-                            size_hint_y=None, height=dp(48))
-        cancel = TouchButton(text="取消")
-        confirm = TouchButton(text="保存图片", bg=theme.COLOR_ACCENT)
-        actions.add_widget(cancel)
-        actions.add_widget(confirm)
-        content.add_widget(actions)
-
-        popup = Popup(title="图片信息", content=content, size_hint=(0.72, None),
-                      height=dp(350), auto_dismiss=False, title_color=theme.COLOR_TEXT,
-                      separator_color=theme.COLOR_ACCENT)
-        popup.background_color = theme.COLOR_PANEL
-
-        def cancel_upload(*_):
-            popup.dismiss()
-            cleanup()
-
-        def save_upload(*_):
-            selected_subject = subject_spinner.text
-            if not selected_subject or selected_subject == "全部" or selected_subject not in config.SUBJECTS:
-                self._toast("请选择学科")
-                return
-            selected_sub_field = sub_input.text.strip()
-            popup.dismiss()
-            try:
-                if self._save_import(src_path, selected_subject, selected_sub_field):
-                    refresh_options(selected_subject)
-            finally:
-                cleanup()
-
-        cancel.bind(on_release=cancel_upload)
-        confirm.bind(on_release=save_upload)
-        popup.open()
-
-    def _save_import(self, src_path, subject, sub_field):
-        """Copy the selected image and save its metadata."""
-        try:
             dst = importer.import_image(src_path)
             if not dst:
                 self._toast("导入失败，请检查文件是否可读或存储空间是否充足")
-                return False
+                return
             title = os.path.splitext(os.path.basename(src_path))[0]
             self.db.add_image(
                 title=title,
-                subject=subject,
+                subject=self.current_subject if self.current_subject != "全部" else config.DEFAULT_SUBJECT,
                 file_path=dst,
-                sub_field=sub_field,
             )
-            if sub_field:
-                self.db.add_sub_field(subject, sub_field)
             self.refresh()
-            return True
         except Exception as exc:  # noqa: BLE001
             self._toast(f"导入失败：{exc}")
-            return False
 
     def _toast(self, msg):
         popup = Popup(title="提示", content=make_label(msg, halign="center"),
