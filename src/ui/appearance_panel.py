@@ -14,6 +14,7 @@ from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Line, Rectangle
 from kivy.logger import Logger
 from kivy.metrics import dp, sp
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.popup import Popup
@@ -32,7 +33,7 @@ THUMB_W = dp(150)
 THUMB_H = dp(94)
 
 
-class WallpaperTile(Widget):
+class WallpaperTile(ButtonBehavior, Widget):
     """壁纸缩略图：等比铺满（cover）+ 选中态描边。
 
     不用 Image 控件而是自绘矩形，这样能精确控制 cover 裁切与描边位置。
@@ -219,7 +220,9 @@ class AppearancePopup(Popup):
         selected = (item["id"] == self.appearance.wallpaper_id)
 
         thumb_path = wallpaper_mod.thumbnail(item["path"]) or ""
-        cell.add_widget(WallpaperTile(thumb_path, selected=selected))
+        tile = WallpaperTile(thumb_path, selected=selected)
+        tile.bind(on_release=lambda *_, it=item: self._select(it))
+        cell.add_widget(tile)
 
         name = item["label"] if item["builtin"] else "自定义 · " + item["label"]
         btn = TouchButton(text=name, size_hint_y=None, height=dp(28),

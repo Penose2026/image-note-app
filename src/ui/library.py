@@ -79,7 +79,8 @@ class LibraryScreen(Screen):
             self.wallpaper_layer.set_wallpaper(self.appearance.wallpaper_id, path)
         else:
             self.wallpaper_layer.clear()
-        self.wallpaper_layer.set_scrim_alpha(theme.scrim_alpha())
+        alpha = max(0.0, min(1.0, float(self.appearance.scrim_alpha)))
+        self.wallpaper_layer.set_scrim_alpha(alpha)
         self.wallpaper_layer.refresh_colors()
 
     def _build_topbar(self):

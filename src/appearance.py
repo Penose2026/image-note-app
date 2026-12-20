@@ -27,7 +27,7 @@ class Appearance:
 
     def __init__(self, db):
         self.db = db
-        self.wallpaper_id: str = ""
+        self.wallpaper_id: str = wallpaper_mod.DEFAULT_WALLPAPER_ID
         self.theme_key: str = THEME_AUTO
         self.scrim_alpha: float = theme.scrim_alpha()
         self.blur: bool = False
@@ -37,14 +37,17 @@ class Appearance:
     def load(self) -> None:
         """从数据库读取设置（缺失时用默认值）。"""
         try:
-            self.wallpaper_id = self.db.get_setting(KEY_WALLPAPER, "") or ""
+            self.wallpaper_id = (
+                self.db.get_setting(KEY_WALLPAPER, "")
+                or wallpaper_mod.DEFAULT_WALLPAPER_ID
+            )
             self.theme_key = self.db.get_setting(KEY_THEME, THEME_AUTO) or THEME_AUTO
             raw_scrim = self.db.get_setting(KEY_SCRIM, "")
             # None 表示用户没手动调过遮罩，用配色自带的默认值
             self.scrim_alpha = float(raw_scrim) if raw_scrim else None
             self.blur = self.db.get_setting(KEY_BLUR, "0") == "1"
         except Exception:  # noqa: BLE001
-            self.wallpaper_id = ""
+            self.wallpaper_id = wallpaper_mod.DEFAULT_WALLPAPER_ID
             self.theme_key = THEME_AUTO
             self.scrim_alpha = None
             self.blur = False
@@ -102,6 +105,7 @@ class Appearance:
         这样后续再换壁纸时配色会跟着变。
         """
         self.wallpaper_id = wallpaper_id or ""
+        self.apply()
         self.save()
 
     def set_theme(self, theme_key: str) -> None:
