@@ -40,6 +40,12 @@ jobs:
           yes | sdkmanager --licenses || true
           sdkmanager "build-tools;33.0.2" "platforms;android-33" || true
 
+      - name: Install fixed debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          rm -f "$HOME/.android/debug.keystore"
+          cp "$GITHUB_WORKSPACE/ci/debug.keystore" "$HOME/.android/debug.keystore"
+
       - name: Build debug APK
         run: |
           export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
