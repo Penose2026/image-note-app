@@ -58,6 +58,13 @@ def get_thumbs_dir() -> str:
     return path
 
 
+def get_note_images_dir() -> str:
+    """标注笔记附加图片目录（数据库只存文件名）。"""
+    path = os.path.join(get_data_dir(), "note_images")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def get_wallpapers_dir() -> str:
     """用户自定义壁纸目录（复制进来的图片，与应用数据同生命周期）。"""
     path = os.path.join(get_data_dir(), "wallpapers")

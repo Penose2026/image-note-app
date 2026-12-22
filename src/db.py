@@ -4,9 +4,10 @@
   images  : 图片元数据（标题、学科、路径、上传时间、整图 OCR 文本）
   regions : 标注框（相对于图片的归一化坐标 0~1，y 轴自下向上）
   notes   : 笔记（与 region 一对一，支持收起状态）
+  note_images : 标注笔记附加图片（只保存文件名，文件在应用私有目录）
 
 删除 image 会通过外键级联删除其 regions 与 notes；
-删除 region 会级联删除其 note。
+删除 region 会级联删除其 note；删除 note 会级联删除 note_images。
 """
 import os
 import threading
@@ -59,6 +60,14 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS idx_images_subject ON images(subject);
 CREATE INDEX IF NOT EXISTS idx_regions_image  ON regions(image_id);
 CREATE INDEX IF NOT EXISTS idx_notes_region   ON notes(region_id);
+CREATE TABLE IF NOT EXISTS note_images (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id     INTEGER NOT NULL,
+    file_name   TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_note_images_note ON note_images(note_id);
 CREATE TABLE IF NOT EXISTS settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL DEFAULT ''
@@ -119,6 +128,18 @@ class Database:
             "key TEXT PRIMARY KEY, "
             "value TEXT NOT NULL DEFAULT ''"
             ")"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS note_images ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "note_id INTEGER NOT NULL, "
+            "file_name TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, "
+            "FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE"
+            ")"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_note_images_note ON note_images(note_id)"
         )
 
     # ------------------------------------------------------------ 键值设置
@@ -309,6 +330,56 @@ class Database:
 
     def delete_note(self, note_id: int) -> None:
         self._exec("DELETE FROM notes WHERE id = ?", (note_id,))
+
+    # --------------------------------------------------------- note_images
+    def add_note_image(self, note_id: int, file_name: str) -> int:
+        """为笔记添加一张附加图片记录（只保存文件名，不保存绝对路径）。"""
+        if (
+            not file_name
+            or os.path.basename(file_name) != file_name
+            or "/" in file_name
+            or "\\" in file_name
+        ):
+            raise ValueError("file_name 必须是纯文件名")
+        cur = self._exec(
+            "INSERT INTO note_images (note_id, file_name, created_at) VALUES (?,?,?)",
+            (note_id, file_name, _now()),
+        )
+        return int(cur.lastrowid)
+
+    def list_note_images(self, note_id: int) -> List[Dict[str, Any]]:
+        return [
+            dict(r)
+            for r in self._query(
+                "SELECT * FROM note_images WHERE note_id = ? ORDER BY id ASC",
+                (note_id,),
+            )
+        ]
+
+    def delete_note_image(self, image_id: int) -> None:
+        """删除一条附加图片记录（仅删记录，不处理文件）。"""
+        self._exec("DELETE FROM note_images WHERE id = ?", (image_id,))
+
+    def list_note_images_for_region(self, region_id: int) -> List[str]:
+        """收集某标注区域内所有笔记的附加图片文件名（用于删除前清理）。"""
+        rows = self._query(
+            "SELECT ni.file_name FROM note_images ni "
+            "JOIN notes n ON n.id = ni.note_id "
+            "WHERE n.region_id = ? ORDER BY ni.id ASC",
+            (region_id,),
+        )
+        return [r["file_name"] for r in rows]
+
+    def list_note_images_for_image(self, image_id: int) -> List[str]:
+        """收集某图片下所有标注区域笔记的附加图片文件名（用于删除前清理）。"""
+        rows = self._query(
+            "SELECT ni.file_name FROM note_images ni "
+            "JOIN notes n ON n.id = ni.note_id "
+            "JOIN regions r ON r.id = n.region_id "
+            "WHERE r.image_id = ? ORDER BY ni.id ASC",
+            (image_id,),
+        )
+        return [r["file_name"] for r in rows]
 
     # ------------------------------------------------------------ 统计
     def subject_counts(self) -> Dict[str, int]:
