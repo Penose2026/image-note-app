@@ -1,4 +1,8 @@
 """图片查看 / 标注 / 笔记界面。"""
+import os
+import shutil
+import uuid
+
 from kivy.clock import Clock
 from kivy.graphics import Color, Rectangle
 from kivy.metrics import dp, sp
@@ -8,12 +12,14 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
-from .. import config, importer, ocr
+from .. import android_utils, config, importer, ocr
 from . import theme
 from .canvas import AnnotationCanvas
 from .notes import NotesPanel
 from .wallpaper import WallpaperLayer
 from .widgets import ThemedSpinnerOption, TouchButton, make_label
+
+NOTE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
 class ViewerScreen(Screen):
@@ -46,10 +52,12 @@ class ViewerScreen(Screen):
         body.add_widget(self.canvas_widget)
 
         self.notes_panel = NotesPanel(
+            database=self.db,
             on_text=self._on_note_text,
             on_toggle=self._on_note_toggle,
             on_delete=self._on_region_delete,
             on_label=self._on_note_label,
+            on_add_image=self._on_note_add_image,
         )
         body.add_widget(self.notes_panel)
 
@@ -144,6 +152,11 @@ class ViewerScreen(Screen):
         self.reload_regions()
 
     def reload_regions(self):
+        # 重建面板前先落盘 0.6s 防抖中的文本编辑，避免刷新丢字。
+        try:
+            self.notes_panel.flush_all()
+        except Exception:  # noqa: BLE001
+            pass
         self.regions = self.db.list_regions(self.image_id)
         self.canvas_widget.set_regions(self.regions)
         panels = []
@@ -218,6 +231,142 @@ class ViewerScreen(Screen):
         note = self.db.get_note_for_region(region_id)
         if note:
             self.db.update_note(note["id"], collapsed=collapsed)
+
+    # ----------------------------------------------------------- 笔记附图
+    def _on_note_add_image(self, region_id):
+        """为指定区域的笔记添加一张图片。"""
+        note = self.db.get_note_for_region(region_id)
+        if note is None:
+            self.db.add_note(region_id, "")
+
+        def _after_permission(permissions, grants):
+            if android_utils.is_android() and android_utils.pick_file(
+                lambda src_path: self._on_note_image_picked(src_path, region_id),
+                mime="image/*",
+            ):
+                return
+            self._open_note_image_fallback_picker(region_id)
+
+        android_utils.request_storage_permissions(_after_permission)
+
+    def _on_note_image_picked(self, src_path, region_id):
+        """SAF/回退选择器回调：None 表示取消或选择器不可用。"""
+        try:
+            if not src_path:
+                return
+            self._import_note_image(src_path, region_id)
+        finally:
+            # 总是清理系统选择器拷回临时目录的源文件
+            try:
+                if src_path and os.path.dirname(src_path) == config.get_tmp_dir() and os.path.exists(src_path):
+                    os.remove(src_path)
+            except OSError:
+                pass
+
+    def _note_image_picker_path(self):
+        for p in ("/storage/emulated/0/DCIM", "/storage/emulated/0/Pictures",
+                  "/storage/emulated/0/Download", "/storage/emulated/0",
+                  os.path.expanduser("~")):
+            if os.path.isdir(p):
+                return p
+        return os.path.expanduser("~")
+
+    def _open_note_image_fallback_picker(self, region_id):
+        """非安卓 / SAF 不可用时的自绘文件选择器。"""
+        from kivy.uix.filechooser import FileChooserListView
+
+        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        fc = FileChooserListView(
+            path=self._note_image_picker_path(),
+            filters=["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"],
+        )
+        content.add_widget(fc)
+
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None,
+                            height=dp(52), spacing=dp(10))
+        cancel = TouchButton(text="取消")
+        choose = TouchButton(text="选择此图片", bg=theme.COLOR_ACCENT)
+        actions.add_widget(cancel)
+        actions.add_widget(choose)
+        content.add_widget(actions)
+
+        popup = Popup(title="选择图片", content=content, size_hint=(0.94, 0.94),
+                      title_color=theme.COLOR_TEXT, separator_color=theme.COLOR_ACCENT)
+        popup.background_color = theme.sheet_color()
+        cancel.bind(on_release=lambda *_: popup.dismiss())
+
+        def _choose(*_a):
+            if not fc.selection:
+                return
+            src = fc.selection[0]
+            popup.dismiss()
+            Clock.schedule_once(
+                lambda *_: self._on_note_image_picked(src, region_id), 0.1
+            )
+
+        choose.bind(on_release=_choose)
+        popup.open()
+
+    def _import_note_image(self, src_path, region_id):
+        """校验、复制到私有目录并写入数据库。"""
+        if not src_path or not os.path.isfile(src_path):
+            self._toast("图片导入失败：文件不可读。")
+            return
+        ext = os.path.splitext(src_path)[1].lower()
+        if ext not in NOTE_IMAGE_EXTS:
+            self._toast("不支持的图片格式（仅支持 png/jpg/jpeg/webp/bmp）。")
+            return
+
+        dst = ""
+        try:
+            note = self.db.get_note_for_region(region_id)
+            if note is None:
+                note_id = self.db.add_note(region_id, "")
+            else:
+                note_id = note["id"]
+
+            file_name = uuid.uuid4().hex + ext
+            dst = os.path.join(config.get_note_images_dir(), file_name)
+            try:
+                shutil.copyfile(src_path, dst)
+            except Exception:  # noqa: BLE001
+                self._remove_file_quietly(dst)
+                self._toast("图片导入失败：无法复制文件。")
+                return
+            try:
+                self.db.add_note_image(note_id, file_name)
+            except Exception:  # noqa: BLE001
+                self._remove_file_quietly(dst)
+                self._toast("图片导入失败：无法保存记录。")
+                return
+        except Exception as exc:  # noqa: BLE001
+            self._remove_file_quietly(dst)
+            self._toast(f"图片导入失败：{exc}")
+            return
+
+        # 刷新缩略图条前先落盘仍在防抖中的正文/标签编辑
+        try:
+            self.notes_panel.flush_all()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.notes_panel.refresh_images(region_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _remove_file_quietly(self, path):
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+    def _toast(self, msg):
+        popup = Popup(title="提示", content=make_label(msg, halign="center"),
+                      size_hint=(0.6, 0.3), title_color=theme.COLOR_TEXT,
+                      separator_color=theme.COLOR_ACCENT)
+        popup.background_color = theme.sheet_color()
+        popup.open()
 
     def flush_notes(self):
         """立即冲刷所有待保存的笔记正文与标签（切后台 / 退出时调用）。"""

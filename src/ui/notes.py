@@ -3,24 +3,49 @@
 每个标注框对应一个笔记栏（NotePanel），支持编辑、删除、收起、展开。
 整个面板（NotesPanel）也可整体收起为一个窄条，不遮挡图片主体。
 """
+import os
+
 from kivy.clock import Clock
 from kivy.graphics import Color, RoundedRectangle
 from kivy.metrics import dp, sp
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.image import Image
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
+from .. import config, importer
 from . import theme
 from .widgets import TouchButton, make_label
 
 # 像素尺寸在实例内用 dp() 计算，避免导入期依赖窗口
 
 
+class _ThumbTile(ButtonBehavior, BoxLayout):
+    """方形缩略图按钮。"""
+
+    def __init__(self, image_row, source, on_clicked=None, **kw):
+        super().__init__(orientation="vertical", size_hint=(None, None),
+                         size=(dp(56), dp(56)), **kw)
+        self.image_row = image_row
+        self.on_clicked = on_clicked
+        with self.canvas.before:
+            Color(*theme.COLOR_PANEL)
+        img = Image(source=source, allow_stretch=True, keep_ratio=False,
+                    size_hint=(1, 1))
+        self.add_widget(img)
+
+    def on_release(self):
+        if self.on_clicked:
+            self.on_clicked(self.image_row)
+
+
 class NotePanel(BoxLayout):
     """单个标注区域的笔记栏。"""
 
     def __init__(self, region, note, index=0, on_text=None, on_toggle=None, on_delete=None,
-                 on_activate=None, on_label=None, **kw):
+                 on_activate=None, on_label=None, on_add_image=None, on_image_clicked=None,
+                 database=None, **kw):
         super().__init__(orientation="vertical", size_hint_y=None, spacing=dp(4), padding=dp(6), **kw)
         self.region = region
         self.note = note
@@ -30,6 +55,9 @@ class NotePanel(BoxLayout):
         self.on_delete = on_delete
         self.on_activate = on_activate
         self.on_label = on_label
+        self.on_add_image = on_add_image
+        self.on_image_clicked = on_image_clicked
+        self.db = database
 
         self._save_trigger = Clock.create_trigger(self._flush_text, 0.6)
         self._label_trigger = Clock.create_trigger(self._flush_label, 0.6)
@@ -88,6 +116,35 @@ class NotePanel(BoxLayout):
         self.body.bind(focus=self._on_focus)
         self.add_widget(self.body)
 
+        # 附加图片：紧凑“添加图片”按钮 + 固定高度横向缩略图条
+        add_btn_h = dp(32)
+        thumb_strip_h = dp(60)
+        self._attach_height = add_btn_h + dp(4) + thumb_strip_h
+        self._collapsed_height = dp(52)
+        self._expanded_height = dp(52) + dp(190) + self._attach_height + dp(8)
+
+        self.attachments = BoxLayout(orientation="vertical", size_hint_y=None,
+                                     height=self._attach_height, spacing=dp(4))
+        self.add_image_btn = TouchButton(text="添加图片", bg=theme.COLOR_PANEL,
+                                         size_hint_x=None, size_hint_y=None,
+                                         width=dp(96), height=add_btn_h)
+        self.add_image_btn.bind(on_release=lambda *_: self._add_image())
+        self.attachments.add_widget(self.add_image_btn)
+
+        self.thumb_scroll = ScrollView(do_scroll_x=True, do_scroll_y=False,
+                                       bar_width=dp(3), size_hint_y=None,
+                                       height=thumb_strip_h)
+        self.thumb_container = BoxLayout(orientation="horizontal", size_hint_x=None,
+                                         size_hint_y=None, height=thumb_strip_h,
+                                         spacing=dp(4))
+        self.thumb_container.bind(minimum_width=self.thumb_container.setter("width"))
+        self.thumb_scroll.add_widget(self.thumb_container)
+        self.attachments.add_widget(self.thumb_scroll)
+        self.add_widget(self.attachments)
+
+        self.images = []
+        self._load_images()
+
         self.collapsed = bool((note or {}).get("collapsed", 0))
         self._apply_collapsed()
 
@@ -126,19 +183,96 @@ class NotePanel(BoxLayout):
         self._flush_text()
         self._flush_label()
 
+    # ------------------------------------------------------------- 图片
+    def _load_images(self):
+        """从数据库加载该笔记的附加图片并刷新缩略图条。"""
+        rows = []
+        note = self.note
+        if note is None and self.db is not None:
+            try:
+                note = self.db.get_note_for_region(self.region["id"])
+                self.note = note
+            except Exception:  # noqa: BLE001
+                note = None
+        note_id = (note or {}).get("id")
+        if self.db is not None and note_id is not None:
+            try:
+                rows = self.db.list_note_images(note_id)
+            except Exception:  # noqa: BLE001
+                rows = []
+        self.images = rows or []
+        self._refresh_thumbnail_strip()
+
+    def _thumbnail_source(self, original_path, file_name):
+        """优先使用 thumbs 缓存，生成失败则回退原图。"""
+        try:
+            cached = os.path.join(
+                config.get_thumbs_dir(),
+                os.path.splitext(file_name)[0] + ".jpg",
+            )
+            if os.path.isfile(cached):
+                return cached
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            generated = importer.ensure_thumbnail(original_path)
+            if generated and os.path.isfile(generated):
+                return generated
+        except Exception:  # noqa: BLE001
+            pass
+        return original_path
+
+    def _refresh_thumbnail_strip(self):
+        self.thumb_container.clear_widgets()
+        for row in self.images:
+            file_name = (row or {}).get("file_name") or ""
+            if not file_name:
+                continue
+            try:
+                original = os.path.join(config.get_note_images_dir(), file_name)
+                if not os.path.isfile(original):
+                    continue
+                source = self._thumbnail_source(original, file_name)
+                tile = _ThumbTile(row, source, on_clicked=self._image_clicked)
+                self.thumb_container.add_widget(tile)
+            except Exception:  # noqa: BLE001
+                continue
+
+    def refresh_images(self):
+        """重新读取数据库中的附加图片（供外部刷新缩略图条）。"""
+        self._load_images()
+
+    def _add_image(self):
+        if self.on_add_image:
+            self.on_add_image(self.region["id"])
+
+    def _image_clicked(self, image_row):
+        if self.on_image_clicked:
+            self.on_image_clicked(image_row)
+
     # ------------------------------------------------------- 收起/展开
     def _apply_collapsed(self):
         if self.collapsed:
             self.body.opacity = 0
             self.body.disabled = True
             self.body.height = 0
-            self.height = dp(52)
+            self.attachments.opacity = 0
+            self.attachments.disabled = True
+            self.attachments.height = 0
+            self.add_image_btn.disabled = True
+            self.thumb_scroll.disabled = True
+            self.height = self._collapsed_height
             self.toggle_btn.text = "▸"
         else:
             self.body.opacity = 1
             self.body.disabled = False
             self.body.height = dp(190)
-            self.height = dp(52) + dp(190) + dp(8)
+            self.attachments.opacity = 1
+            self.attachments.disabled = False
+            self.attachments.height = self._attach_height
+            self.add_image_btn.disabled = False
+            self.thumb_scroll.disabled = False
+            self.height = self._expanded_height
             self.toggle_btn.text = "▾"
 
     def _toggle(self):
@@ -160,7 +294,8 @@ class NotesPanel(BoxLayout):
     """右侧笔记栏集合，可整体收起为一个窄条。"""
 
     def __init__(self, on_text=None, on_toggle=None, on_delete=None, on_expand=None,
-                 on_label=None, **kw):
+                 on_label=None, on_add_image=None, on_image_clicked=None,
+                 database=None, **kw):
         super().__init__(orientation="vertical", spacing=dp(6), padding=dp(6),
                          size_hint_x=None, width=dp(330), **kw)
         self.on_text = on_text
@@ -168,6 +303,9 @@ class NotesPanel(BoxLayout):
         self.on_delete = on_delete
         self.on_expand = on_expand
         self.on_label = on_label
+        self.on_add_image = on_add_image
+        self.on_image_clicked = on_image_clicked
+        self.database = database
         self.panel_open = True
 
         with self.canvas.before:
@@ -239,7 +377,10 @@ class NotesPanel(BoxLayout):
         for region, note, index in panels:
             panel = NotePanel(region, note, index=index, on_text=self.on_text,
                               on_toggle=self.on_toggle, on_delete=self.on_delete,
-                              on_label=self.on_label, on_activate=self._noop)
+                              on_label=self.on_label, on_activate=self._noop,
+                              on_add_image=self.on_add_image,
+                              on_image_clicked=self.on_image_clicked,
+                              database=self.database)
             self.container.add_widget(panel)
 
     def flush_all(self):
@@ -247,6 +388,13 @@ class NotesPanel(BoxLayout):
         for child in self.container.children:
             if isinstance(child, NotePanel):
                 child.flush()
+
+    def refresh_images(self, region_id=None):
+        """刷新指定区域（或全部区域）笔记的缩略图条。"""
+        for child in self.container.children:
+            if isinstance(child, NotePanel):
+                if region_id is None or child.region.get("id") == region_id:
+                    child.refresh_images()
 
     def _noop(self, *a):
         pass
