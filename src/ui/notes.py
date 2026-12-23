@@ -26,7 +26,7 @@ class _ThumbTile(ButtonBehavior, BoxLayout):
 
     def __init__(self, image_row, source, on_clicked=None, **kw):
         super().__init__(orientation="vertical", size_hint=(None, None),
-                         size=(dp(56), dp(56)), **kw)
+                         size=(dp(72), dp(72)), **kw)
         self.image_row = image_row
         self.on_clicked = on_clicked
         with self.canvas.before:
@@ -118,7 +118,7 @@ class NotePanel(BoxLayout):
 
         # 附加图片：紧凑“添加图片”按钮 + 固定高度横向缩略图条
         add_btn_h = dp(32)
-        thumb_strip_h = dp(60)
+        thumb_strip_h = dp(76)
         self._attach_height = add_btn_h + dp(4) + thumb_strip_h
         self._collapsed_height = dp(52)
         self._expanded_height = dp(52) + dp(190) + self._attach_height + dp(8)

@@ -4,11 +4,15 @@ import shutil
 import uuid
 
 from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
+from kivy.logger import Logger
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.image import Image
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
@@ -58,6 +62,7 @@ class ViewerScreen(Screen):
             on_delete=self._on_region_delete,
             on_label=self._on_note_label,
             on_add_image=self._on_note_add_image,
+            on_image_clicked=self._on_note_image_clicked,
         )
         body.add_widget(self.notes_panel)
 
@@ -202,7 +207,22 @@ class ViewerScreen(Screen):
         no = TouchButton(text="取消")
 
         def _yes(*a):
-            self.db.delete_region(region_id)
+            try:
+                self.notes_panel.flush_all()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                note_images = self.db.list_note_images_for_region(region_id)
+            except Exception:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to collect region note images")
+                note_images = []
+            try:
+                self.db.delete_region(region_id)
+            except Exception as exc:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to delete region")
+                self._toast(f"删除标注框失败：{exc}")
+                return
+            self._delete_note_image_files(note_images)
             self.canvas_widget.selected_id = None
             popup.dismiss()
             self.reload_regions()
@@ -368,6 +388,134 @@ class ViewerScreen(Screen):
         popup.background_color = theme.sheet_color()
         popup.open()
 
+    # ------------------------------------------------------- 笔记图片预览
+    def _note_popup_size(self, max_w, max_h, width_frac, height_frac):
+        """按当前 Window 尺寸夹取弹窗大小（横屏安全）。"""
+        win_w = max(1.0, float(Window.width))
+        win_h = max(1.0, float(Window.height))
+        return (min(max_w, win_w * width_frac), min(max_h, win_h * height_frac))
+
+    def _on_note_image_clicked(self, image_row):
+        """缩略图点击：打开大图预览。"""
+        file_name = (image_row or {}).get("file_name") or ""
+        if not file_name:
+            return
+        path = os.path.join(config.get_note_images_dir(), file_name)
+        if not os.path.isfile(path):
+            self._toast("图片文件不存在。")
+            return
+        try:
+            self._open_note_image_preview(image_row, path)
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("Viewer", "Failed to open note image preview")
+            self._toast(f"打开图片失败：{exc}")
+
+    def _open_note_image_preview(self, image_row, image_path):
+        content = BoxLayout(orientation="vertical", spacing=dp(6), padding=dp(8))
+        image_area = ScrollView(do_scroll_x=True, do_scroll_y=True, bar_width=dp(4),
+                                size_hint_y=1)
+        preview = Image(source=image_path, allow_stretch=True, keep_ratio=True,
+                        size_hint=(None, None))
+        image_area.add_widget(preview)
+        content.add_widget(image_area)
+
+        # 固定高度操作行，固定在图片/滚动区域之外
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None,
+                            height=dp(52), spacing=dp(6))
+        zoom_out = TouchButton(text="缩小", size_hint_y=None, height=dp(42))
+        zoom_in = TouchButton(text="放大", size_hint_y=None, height=dp(42))
+        delete_btn = TouchButton(text="删除", bg=theme.COLOR_DANGER,
+                                 size_hint_y=None, height=dp(42))
+        close_btn = TouchButton(text="关闭", size_hint_y=None, height=dp(42))
+        for btn in (zoom_out, zoom_in, delete_btn, close_btn):
+            actions.add_widget(btn)
+        content.add_widget(actions)
+
+        popup_w, popup_h = self._note_popup_size(dp(980), dp(680), 0.94, 0.90)
+        popup = Popup(title="笔记图片  1.00×", content=content,
+                      size_hint=(None, None), size=(popup_w, popup_h),
+                      title_color=theme.COLOR_TEXT, separator_color=theme.COLOR_ACCENT)
+        popup.background_color = theme.sheet_color()
+
+        zoom = {"value": 1.0}
+
+        def _apply_zoom(*_a):
+            value = zoom["value"]
+            w = max(1.0, image_area.width) * value
+            h = max(1.0, image_area.height) * value
+            preview.size = (w, h)
+
+        def _set_zoom(delta):
+            zoom["value"] = max(1.0, min(3.0, zoom["value"] + delta))
+            _apply_zoom()
+            popup.title = f"笔记图片  {zoom['value']:.2f}×"
+
+        image_area.bind(size=_apply_zoom)
+        zoom_out.bind(on_release=lambda *_: _set_zoom(-0.25))
+        zoom_in.bind(on_release=lambda *_: _set_zoom(0.25))
+        delete_btn.bind(on_release=lambda *_: self._confirm_delete_note_image(image_row, popup))
+        close_btn.bind(on_release=lambda *_: popup.dismiss())
+
+        popup.open()
+        Clock.schedule_once(lambda *_: _apply_zoom(), 0)
+
+    def _confirm_delete_note_image(self, image_row, preview_popup=None):
+        image_id = (image_row or {}).get("id")
+        file_name = (image_row or {}).get("file_name") or ""
+        if image_id is None:
+            return
+        content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(10))
+        content.add_widget(make_label("删除该笔记图片？此操作不可撤销。", halign="center"))
+        btns = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(52),
+                         spacing=dp(10))
+        popup_w, popup_h = self._note_popup_size(dp(560), dp(320), 0.72, 0.40)
+        popup = Popup(title="确认删除", content=content,
+                      size_hint=(None, None), size=(popup_w, popup_h),
+                      title_color=theme.COLOR_TEXT, separator_color=theme.COLOR_DANGER)
+        popup.background_color = theme.sheet_color()
+        yes = TouchButton(text="删除", bg=theme.COLOR_DANGER)
+        no = TouchButton(text="取消")
+
+        def _yes(*a):
+            try:
+                self.db.delete_note_image(image_id)
+            except Exception as exc:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to delete note image record")
+                self._toast(f"删除图片失败：{exc}")
+                popup.dismiss()
+                return
+            self._delete_note_image_files([file_name])
+            popup.dismiss()
+            if preview_popup is not None:
+                preview_popup.dismiss()
+            try:
+                self.notes_panel.flush_all()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.notes_panel.refresh_images()
+            except Exception:  # noqa: BLE001
+                pass
+            self._toast("已删除笔记图片。")
+
+        yes.bind(on_release=_yes)
+        no.bind(on_release=lambda *_: popup.dismiss())
+        btns.add_widget(no)
+        btns.add_widget(yes)
+        content.add_widget(btns)
+        popup.open()
+
+    def _delete_note_image_files(self, file_names):
+        """尽力删除笔记图片及其缓存缩略图，忽略文件系统错误。"""
+        for file_name in file_names or []:
+            if not file_name:
+                continue
+            try:
+                path = os.path.join(config.get_note_images_dir(), os.path.basename(file_name))
+                importer.delete_image_files(path)
+            except Exception:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to delete note image file %s", file_name)
+
     def flush_notes(self):
         """立即冲刷所有待保存的笔记正文与标签（切后台 / 退出时调用）。"""
         try:
@@ -495,7 +643,22 @@ class ViewerScreen(Screen):
 
         def _yes(*a):
             path = self.image_rec.get("file_path")
-            self.db.delete_image(self.image_id)
+            try:
+                self.notes_panel.flush_all()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                note_images = self.db.list_note_images_for_image(self.image_id)
+            except Exception:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to collect image note images")
+                note_images = []
+            try:
+                self.db.delete_image(self.image_id)
+            except Exception as exc:  # noqa: BLE001
+                Logger.exception("Viewer", "Failed to delete image")
+                self._toast(f"删除图片失败：{exc}")
+                return
+            self._delete_note_image_files(note_images)
             importer.delete_image_files(path)
             popup.dismiss()
             self._back()
