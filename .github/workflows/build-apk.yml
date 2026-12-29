@@ -36,9 +36,24 @@ jobs:
 
       - name: Setup Android SDK
         run: |
-          # 预先接受许可证并强制安装缺失的 build-tools
-          yes | sdkmanager --licenses || true
-          sdkmanager "build-tools;33.0.2" "platforms;android-33" || true
+          yes | sdkmanager --licenses
+          sdkmanager "build-tools;33.0.2" "platforms;android-33"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT/build-tools/33.0.2" ]; then
+            echo "::error::Android build-tools 33.0.2 were not installed under $SDK_ROOT"
+            exit 1
+          fi
+          for build_tools_dir in "$SDK_ROOT"/build-tools/*; do
+            [ -d "$build_tools_dir" ] || continue
+            if [ "$(basename "$build_tools_dir")" != "33.0.2" ]; then
+              rm -rf "$build_tools_dir"
+            fi
+          done
+          ls -la "$SDK_ROOT/build-tools"
+          if [ ! -d "$SDK_ROOT/build-tools/33.0.2" ]; then
+            echo "::error::Android build-tools 33.0.2 are missing under $SDK_ROOT"
+            exit 1
+          fi
 
       - name: Install fixed debug keystore
         run: |
@@ -56,7 +71,6 @@ jobs:
           cp "$FIXED_KEYSTORE" "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
           echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
-          echo "ANDROID_PREFS_ROOT=$HOME/.android" >> "$GITHUB_ENV"
           keytool -list -v \
             -keystore "$HOME/.android/debug.keystore" \
             -alias androiddebugkey \
