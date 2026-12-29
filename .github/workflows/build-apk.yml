@@ -42,10 +42,26 @@ jobs:
 
       - name: Install fixed debug keystore
         run: |
-          mkdir -p "$HOME/.android"
+          mkdir -p "$HOME/.android" "$HOME/.buildozer"
+          FIXED_KEYSTORE="$GITHUB_WORKSPACE/ci/debug.keystore"
+          for root in "$HOME" "$GITHUB_WORKSPACE" "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+            [ -d "$root" ] || continue
+            while IFS= read -r -d '' keystore; do
+              cp -f "$FIXED_KEYSTORE" "$keystore"
+              echo "Replaced debug keystore: $keystore"
+            done < <(find "$root" -type f -name debug.keystore \
+              ! -path "$FIXED_KEYSTORE" -print0 2>/dev/null)
+          done
           rm -f "$HOME/.android/debug.keystore"
-          cp "$GITHUB_WORKSPACE/ci/debug.keystore" "$HOME/.android/debug.keystore"
+          cp "$FIXED_KEYSTORE" "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+          echo "ANDROID_PREFS_ROOT=$HOME/.android" >> "$GITHUB_ENV"
+          keytool -list -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -alias androiddebugkey \
+            -storepass android
+          sha256sum "$HOME/.android/debug.keystore"
 
       - name: Build debug APK
         run: |
