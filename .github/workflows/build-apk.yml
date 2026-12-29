@@ -36,9 +36,16 @@ jobs:
 
       - name: Setup Android SDK
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "build-tools;33.0.2" "platforms;android-33"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          SDKMANAGER="$(find "$SDK_ROOT" /usr/local/lib/android -type f -path '*/bin/sdkmanager' -print 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager was not found under $SDK_ROOT or /usr/local/lib/android"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;33.0.2" "platforms;android-33"
           if [ ! -d "$SDK_ROOT/build-tools/33.0.2" ]; then
             echo "::error::Android build-tools 33.0.2 were not installed under $SDK_ROOT"
             exit 1
