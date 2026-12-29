@@ -45,6 +45,7 @@ jobs:
           mkdir -p "$HOME/.android"
           rm -f "$HOME/.android/debug.keystore"
           cp "$GITHUB_WORKSPACE/ci/debug.keystore" "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
 
       - name: Build debug APK
         run: |
@@ -54,6 +55,77 @@ jobs:
           export ANDROID_HOME="$ANDROID_HOME"
           export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
           buildozer -v android debug
+
+      - name: Verify APK signing certificate
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+
+          EXPECTED_RAW="$(
+            keytool -list -v \
+              -keystore ci/debug.keystore \
+              -alias androiddebugkey \
+              -storepass android |
+              awk '/SHA256:/ { sub(/.*SHA256: */, ""); value=$0 } END { print value }'
+          )"
+          EXPECTED_SHA256="$(
+            printf '%s' "$EXPECTED_RAW" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
+          )"
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Could not read SHA-256 from ci/debug.keystore"
+            exit 1
+          fi
+          echo "Expected keystore certificate SHA-256: ${EXPECTED_RAW}"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+
+          shopt -s nullglob
+          APKS=(bin/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "::error::No APKs found under bin/*.apk"
+            exit 1
+          fi
+
+          for APK in "${APKS[@]}"; do
+            echo "============================================================"
+            echo "APK: $APK"
+            if ! VERIFY_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1)"; then
+              echo "::error::apksigner verification failed for $APK"
+              echo "$VERIFY_OUTPUT"
+              exit 1
+            fi
+            printf '%s\n' "$VERIFY_OUTPUT"
+
+            SUBJECT="$(
+              printf '%s\n' "$VERIFY_OUTPUT" |
+                awk '/certificate DN:/ { sub(/.*certificate DN: */, ""); value=$0 } END { print value }'
+            )"
+            ACTUAL_RAW="$(
+              printf '%s\n' "$VERIFY_OUTPUT" |
+                awk '/certificate SHA-256 digest:/ { sub(/.*certificate SHA-256 digest: */, ""); value=$0 } END { print value }'
+            )"
+            ACTUAL_SHA256="$(
+              printf '%s' "$ACTUAL_RAW" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
+            )"
+            echo "APK certificate subject: ${SUBJECT}"
+            echo "APK certificate SHA-256: ${ACTUAL_RAW}"
+            if [ -z "$ACTUAL_SHA256" ]; then
+              echo "::error::Could not read APK certificate SHA-256 for $APK"
+              exit 1
+            fi
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::$APK is signed with the wrong debug certificate"
+              exit 1
+            fi
+            echo "OK: $APK certificate matches ci/debug.keystore"
+          done
 
       - name: Show build output
         if: always()
