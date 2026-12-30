@@ -254,8 +254,16 @@ class LibraryScreen(Screen):
             option_cls=ThemedSpinnerOption,
         )
         self.sub_field_filter.bind(text=self._on_sub_field_filter)
+        delete = TouchButton(
+            text="删除分支", bg=theme.COLOR_DANGER,
+            size_hint_x=None, size_hint_y=None,
+            width=dp(96), height=dp(44),
+        )
+        delete.bind(on_release=lambda *_: self._on_delete_sub_field())
+        self.delete_sub_field_button = delete
         row.add_widget(label)
         row.add_widget(self.sub_field_filter)
+        row.add_widget(delete)
         return row
 
     def _build_grid(self):
@@ -306,6 +314,88 @@ class LibraryScreen(Screen):
             return
         self.current_sub_field = "" if value == "全部分支" else value
         self.refresh()
+
+    # --------------------------------------------------------- 分支领域删除
+    def _on_delete_sub_field(self):
+        """删除当前选中的分支领域（不删除图片本身）。"""
+        if self.current_subject == "全部":
+            self._toast("请先选择具体学科，再删除分支。")
+            return
+        if not self.current_sub_field:
+            self._toast("请先在「分支领域」中选择要删除的具体分支。")
+            return
+        self._confirm_delete_sub_field(self.current_subject, self.current_sub_field)
+
+    def _confirm_delete_sub_field(self, subject, name):
+        """弹出删除确认框；确认后清空图片的分支标记并刷新筛选。"""
+        try:
+            popup_width = min(dp(420), Window.width * 0.9)
+            popup_height = min(dp(230), Window.height * 0.8)
+            content = BoxLayout(
+                orientation="vertical", spacing=dp(8), padding=dp(12),
+            )
+            message = make_label(
+                f"删除分支「{name}」（学科：{subject}）？\n"
+                "该分支下的图片会保留，并归入「全部分支」。",
+                halign="center", size_hint_y=1,
+            )
+            content.add_widget(message)
+
+            # 操作行固定在内容区底部（不放进任何滚动区域），横屏也始终可见
+            actions = BoxLayout(
+                orientation="horizontal", spacing=dp(8),
+                size_hint_y=None, height=dp(48),
+            )
+            cancel = TouchButton(text="取消", size_hint_y=None, height=dp(48))
+            confirm = TouchButton(
+                text="删除", bg=theme.COLOR_DANGER,
+                size_hint_y=None, height=dp(48),
+            )
+            actions.add_widget(cancel)
+            actions.add_widget(confirm)
+            content.add_widget(actions)
+
+            popup = Popup(
+                title="删除分支",
+                content=content,
+                size_hint=(None, None),
+                size=(popup_width, popup_height),
+                auto_dismiss=False,
+                title_color=theme.COLOR_TEXT,
+                separator_color=theme.COLOR_ACCENT,
+            )
+            popup.background_color = theme.sheet_color()
+
+            def close_popup(*_):
+                try:
+                    popup.dismiss()
+                except Exception:
+                    Logger.exception(
+                        "LibraryScreen", "Failed to close delete sub-field confirmation"
+                    )
+                    self._toast("关闭确认窗口失败。")
+
+            def do_delete(*_):
+                try:
+                    deleted = self.db.delete_sub_field(subject, name)
+                    popup.dismiss()
+                    self.current_sub_field = ""
+                    self._refresh_sub_field_options(subject)
+                    self.refresh()
+                    if deleted:
+                        self._toast(f"已删除分支「{name}」，图片保留在「全部分支」。")
+                    else:
+                        self._toast(f"分支「{name}」不存在，已清空图片中的分支标记。")
+                except Exception as exc:  # noqa: BLE001
+                    Logger.exception("LibraryScreen", "Failed to delete sub-field")
+                    self._toast(f"删除分支失败：{exc}")
+
+            cancel.bind(on_release=close_popup)
+            confirm.bind(on_release=do_delete)
+            popup.open()
+        except Exception as exc:  # noqa: BLE001
+            Logger.exception("LibraryScreen", "Failed to open delete sub-field confirmation")
+            self._toast(f"打开删除确认窗口失败：{exc}")
 
     def _on_search(self, inst, value):
         self.current_keyword = value.strip()

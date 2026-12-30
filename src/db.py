@@ -210,6 +210,33 @@ class Database:
             )
         return [row["name"] for row in rows]
 
+    def delete_sub_field(self, subject: str, name: str) -> bool:
+        """删除某学科下的分支领域（只清空图片标记，不删除任何图片/标注/笔记）。
+
+        在一个事务中：先把该学科下 images.sub_field 等于 name 的记录清空为 ''，
+        再删除 sub_fields 中对应的分支登记；任何一步出错都回滚并继续抛出。
+        返回是否影响了至少一行（图片被清空或分支登记被删除）。
+        """
+        if not subject or not subject.strip() or not name or not name.strip():
+            return False
+
+        with self._lock:
+            try:
+                updated = self._conn.execute(
+                    "UPDATE images SET sub_field = '' "
+                    "WHERE subject = ? AND COALESCE(sub_field, '') = ?",
+                    (subject, name),
+                )
+                deleted = self._conn.execute(
+                    "DELETE FROM sub_fields WHERE subject = ? AND name = ?",
+                    (subject, name),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return bool((updated.rowcount or 0) or (deleted.rowcount or 0))
+
     def list_images(
         self, subject: Optional[str] = None, keyword: str = "", sub_field: str = ""
     ) -> List[Dict[str, Any]]:
