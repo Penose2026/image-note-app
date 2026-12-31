@@ -16,7 +16,7 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
-from .. import android_utils, config, importer, ocr
+from .. import android_utils, config, importer
 from . import theme
 from .canvas import AnnotationCanvas
 from .notes import NotesPanel
@@ -123,10 +123,6 @@ class ViewerScreen(Screen):
         self.subject_spinner.bind(text=self._on_subject_change)
         bar.add_widget(self.subject_spinner)
 
-        self.ocr_btn = TouchButton(text="识别文字", size_hint_x=None, width=dp(104))
-        self.ocr_btn.bind(on_release=lambda *_: self._run_ocr())
-        bar.add_widget(self.ocr_btn)
-
         self.select_btn = TouchButton(text="框选区域", size_hint_x=None, width=dp(104))
         self.select_btn.bind(on_release=lambda *_: self._toggle_select())
         bar.add_widget(self.select_btn)
@@ -153,7 +149,6 @@ class ViewerScreen(Screen):
         self.select_btn.set_bg(theme.COLOR_PANEL_ALT)
         self.select_btn.text = "框选区域"
         self.canvas_widget.set_select_mode(False)
-        self.use_ocr = None  # 惰性初始化
         self.reload_regions()
 
     def reload_regions(self):
@@ -523,7 +518,7 @@ class ViewerScreen(Screen):
         except Exception:  # noqa: BLE001
             pass
 
-    # ------------------------------------------------------------ OCR
+    # ------------------------------------------------------ 手写/打印启发式
     def _handwriting_hint(self, x, y, w, h):
         """对框选区域做手写/打印启发式判别。"""
         try:
@@ -550,54 +545,6 @@ class ViewerScreen(Screen):
 
     def _detect_handwriting(self, x, y, w, h):
         return self._handwriting_hint(x, y, w, h)
-
-    def _run_ocr(self):
-        if getattr(self, "use_ocr", None) is None:
-            self.use_ocr = ocr.get_backend()
-        backend = self.use_ocr
-        path = self.image_rec["file_path"]
-        self.ocr_btn.text = "识别中…"
-        Clock.schedule_once(lambda *_: self._do_ocr(backend, path), 0.05)
-
-    def _do_ocr(self, backend, path):
-        try:
-            result = backend.recognize(path)
-        except Exception as exc:  # noqa: BLE001
-            result = ocr.OcrResult(engine="error", ok=False, message=f"识别异常：{exc}")
-        self.ocr_btn.text = "识别文字"
-        if result.ok and result.text:
-            self.db.update_image(self.image_id, ocr_text=result.text,
-                                 ocr_meta=result.engine)
-        self._show_ocr_popup(result)
-
-    def _show_ocr_popup(self, result):
-        content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        info = result.message or f"引擎：{result.engine}"
-        content.add_widget(make_label(info, color=theme.COLOR_MUTED, font_size=sp(13),
-                                      size_hint_y=None, height=dp(34)))
-        editor = TextInput(text=result.text or self.image_rec.get("ocr_text", ""), multiline=True,
-                           background_color=theme.COLOR_PANEL_ALT, foreground_color=theme.COLOR_TEXT,
-                           cursor_color=theme.COLOR_ACCENT, font_size=sp(15), padding=[dp(8), dp(8)])
-        content.add_widget(editor)
-
-        btns = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(52), spacing=dp(8))
-        popup = Popup(title="识别结果（可人工校正）", content=content, size_hint=(0.9, 0.85),
-                      title_color=theme.COLOR_TEXT, separator_color=theme.COLOR_ACCENT)
-        popup.background_color = theme.sheet_color()
-
-        save = TouchButton(text="保存校正", bg=theme.COLOR_ACCENT)
-        close = TouchButton(text="关闭")
-
-        def _save(*a):
-            self.db.update_image(self.image_id, ocr_text=editor.text)
-            popup.dismiss()
-
-        save.bind(on_release=_save)
-        close.bind(on_release=lambda *_: popup.dismiss())
-        btns.add_widget(close)
-        btns.add_widget(save)
-        content.add_widget(btns)
-        popup.open()
 
     # ---------------------------------------------------------- 元信息
     def _rename(self):

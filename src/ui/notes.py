@@ -45,7 +45,7 @@ class NotePanel(BoxLayout):
 
     def __init__(self, region, note, index=0, on_text=None, on_toggle=None, on_delete=None,
                  on_activate=None, on_label=None, on_add_image=None, on_image_clicked=None,
-                 database=None, **kw):
+                 database=None, on_layout=None, **kw):
         super().__init__(orientation="vertical", size_hint_y=None, spacing=dp(4), padding=dp(6), **kw)
         self.region = region
         self.note = note
@@ -57,7 +57,15 @@ class NotePanel(BoxLayout):
         self.on_label = on_label
         self.on_add_image = on_add_image
         self.on_image_clicked = on_image_clicked
+        self.on_layout = on_layout
         self.db = database
+
+        # 折叠/展开时的高度常量：折叠高度必须完整覆盖标题行与上下内边距，
+        # 否则标题行中的按钮会被父布局挤压、裁剪而无法点击。
+        self._pad = dp(6)
+        self._spacing = dp(4)
+        self._header_height = dp(40)
+        self._body_height = dp(190)
 
         self._save_trigger = Clock.create_trigger(self._flush_text, 0.6)
         self._label_trigger = Clock.create_trigger(self._flush_label, 0.6)
@@ -68,7 +76,8 @@ class NotePanel(BoxLayout):
         self.bind(pos=self._sync, size=self._sync)
 
         # 标题行：序号（只读）+ 可编辑标签输入框（写回 region.label）
-        header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(40), spacing=dp(4))
+        header = BoxLayout(orientation="horizontal", size_hint_y=None,
+                           height=self._header_height, spacing=self._spacing)
         self.index_label = make_label(f"区域 {self.index + 1}", bold=True, size_hint_x=None,
                                       width=dp(58))
         header.add_widget(self.index_label)
@@ -88,8 +97,8 @@ class NotePanel(BoxLayout):
         self.label_input.bind(focus=self._on_label_focus)
         header.add_widget(self.label_input)
 
-        self.toggle_btn = TouchButton(text="▾", bg=theme.COLOR_PANEL, size_hint_x=None,
-                                      width=dp(48), height=dp(40))
+        self.toggle_btn = TouchButton(text="收起", bg=theme.COLOR_PANEL, size_hint_x=None,
+                                      width=dp(64), height=self._header_height)
         self.toggle_btn.bind(on_release=lambda *_: self._toggle())
         header.add_widget(self.toggle_btn)
 
@@ -104,7 +113,7 @@ class NotePanel(BoxLayout):
             text=(note or {}).get("content", ""),
             multiline=True,
             size_hint_y=None,
-            height=dp(190),
+            height=self._body_height,
             background_color=theme.COLOR_PANEL,
             foreground_color=theme.COLOR_TEXT,
             cursor_color=theme.COLOR_ACCENT,
@@ -120,8 +129,11 @@ class NotePanel(BoxLayout):
         add_btn_h = dp(32)
         thumb_strip_h = dp(76)
         self._attach_height = add_btn_h + dp(4) + thumb_strip_h
-        self._collapsed_height = dp(52)
-        self._expanded_height = dp(52) + dp(190) + self._attach_height + dp(8)
+        # 折叠时标题行占满面板：标题高度 + 上下内边距，且无子项间距。
+        self._collapsed_height = self._header_height + self._pad * 2
+        # 展开时标题行 + 正文 + 附件 + 两个间距 + 上下内边距。
+        self._expanded_height = (self._collapsed_height + self._body_height
+                                 + self._attach_height + self._spacing * 2)
 
         self.attachments = BoxLayout(orientation="vertical", size_hint_y=None,
                                      height=self._attach_height, spacing=dp(4))
@@ -253,6 +265,7 @@ class NotePanel(BoxLayout):
     # ------------------------------------------------------- 收起/展开
     def _apply_collapsed(self):
         if self.collapsed:
+            # 折叠：正文与附件不再占位，且移除子项间距，避免挤压标题行。
             self.body.opacity = 0
             self.body.disabled = True
             self.body.height = 0
@@ -261,23 +274,28 @@ class NotePanel(BoxLayout):
             self.attachments.height = 0
             self.add_image_btn.disabled = True
             self.thumb_scroll.disabled = True
+            self.spacing = 0
             self.height = self._collapsed_height
-            self.toggle_btn.text = "▸"
+            self.toggle_btn.text = "展开"
         else:
+            # 展开：恢复正文、附件、间距与高度。
             self.body.opacity = 1
             self.body.disabled = False
-            self.body.height = dp(190)
+            self.body.height = self._body_height
             self.attachments.opacity = 1
             self.attachments.disabled = False
             self.attachments.height = self._attach_height
             self.add_image_btn.disabled = False
             self.thumb_scroll.disabled = False
+            self.spacing = self._spacing
             self.height = self._expanded_height
-            self.toggle_btn.text = "▾"
+            self.toggle_btn.text = "收起"
 
     def _toggle(self):
         self.collapsed = not self.collapsed
         self._apply_collapsed()
+        if self.on_layout:
+            self.on_layout()
         if self.on_toggle:
             self.on_toggle(self.region["id"], self.collapsed)
 
@@ -335,7 +353,7 @@ class NotesPanel(BoxLayout):
         self.container.add_widget(self.empty_hint)
 
         # 收起后的窄条按钮
-        self.expand_btn = TouchButton(text="▸\n笔\n记", bg=theme.COLOR_ACCENT_SOFT, size_hint_x=None,
+        self.expand_btn = TouchButton(text="展开\n笔记", bg=theme.COLOR_ACCENT_SOFT, size_hint_x=None,
                                       width=dp(44), height=dp(120))
         self.expand_btn.bind(on_release=lambda *_: self.set_open(True, notify=True))
         self.expand_btn.size_hint_y = None
@@ -380,8 +398,13 @@ class NotesPanel(BoxLayout):
                               on_label=self.on_label, on_activate=self._noop,
                               on_add_image=self.on_add_image,
                               on_image_clicked=self.on_image_clicked,
-                              database=self.database)
+                              database=self.database, on_layout=self._refresh_layout)
             self.container.add_widget(panel)
+
+    def _refresh_layout(self, *a):
+        """单个笔记栏折叠/展开后刷新滚动容器，避免面板重叠或点击区域残留。"""
+        self.container.do_layout()
+        self.scroll.update_from_scroll()
 
     def flush_all(self):
         """立即冲刷所有笔记栏的待保存内容。"""
