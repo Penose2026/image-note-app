@@ -128,6 +128,9 @@ class NotePanel(BoxLayout):
         # 附加图片：紧凑“添加图片”按钮 + 固定高度横向缩略图条
         add_btn_h = dp(32)
         thumb_strip_h = dp(76)
+        # 保存原始高度，折叠后需要逐个恢复附件子项的高度。
+        self._add_btn_height = add_btn_h
+        self._thumb_strip_height = thumb_strip_h
         self._attach_height = add_btn_h + dp(4) + thumb_strip_h
         # 折叠时标题行占满面板：标题高度 + 上下内边距，且无子项间距。
         self._collapsed_height = self._header_height + self._pad * 2
@@ -249,6 +252,9 @@ class NotePanel(BoxLayout):
                 self.thumb_container.add_widget(tile)
             except Exception:  # noqa: BLE001
                 continue
+        # 折叠期间刷新图片列表时，新生成的缩略图按钮也必须保持禁用/隐藏。
+        if getattr(self, "collapsed", False):
+            self._set_thumbnail_tiles_state(True)
 
     def refresh_images(self):
         """重新读取数据库中的附加图片（供外部刷新缩略图条）。"""
@@ -263,30 +269,54 @@ class NotePanel(BoxLayout):
             self.on_image_clicked(image_row)
 
     # ------------------------------------------------------- 收起/展开
+    def _set_thumbnail_tiles_state(self, collapsed):
+        """折叠时禁用并隐藏缩略图按钮，避免其拦截标题栏点击。"""
+        for tile in self.thumb_container.children:
+            try:
+                tile.disabled = collapsed
+                tile.opacity = 0 if collapsed else 1
+            except Exception:  # noqa: BLE001
+                continue
+
     def _apply_collapsed(self):
         if self.collapsed:
-            # 折叠：正文与附件不再占位，且移除子项间距，避免挤压标题行。
+            # 折叠：正文、附件及缩略图子项全部隐藏并禁用，
+            # 避免固定高度的子项溢出到标题行并拦截“展开”按钮的点击。
             self.body.opacity = 0
             self.body.disabled = True
             self.body.height = 0
             self.attachments.opacity = 0
             self.attachments.disabled = True
             self.attachments.height = 0
+            self.add_image_btn.opacity = 0
             self.add_image_btn.disabled = True
+            self.add_image_btn.height = 0
+            self.thumb_scroll.opacity = 0
             self.thumb_scroll.disabled = True
+            self.thumb_scroll.height = 0
+            self.thumb_container.opacity = 0
+            self.thumb_container.height = 0
+            self._set_thumbnail_tiles_state(True)
             self.spacing = 0
             self.height = self._collapsed_height
             self.toggle_btn.text = "展开"
         else:
-            # 展开：恢复正文、附件、间距与高度。
+            # 展开：恢复正文、附件、缩略图及间距与高度。
             self.body.opacity = 1
             self.body.disabled = False
             self.body.height = self._body_height
             self.attachments.opacity = 1
             self.attachments.disabled = False
             self.attachments.height = self._attach_height
+            self.add_image_btn.opacity = 1
             self.add_image_btn.disabled = False
+            self.add_image_btn.height = self._add_btn_height
+            self.thumb_scroll.opacity = 1
             self.thumb_scroll.disabled = False
+            self.thumb_scroll.height = self._thumb_strip_height
+            self.thumb_container.opacity = 1
+            self.thumb_container.height = self._thumb_strip_height
+            self._set_thumbnail_tiles_state(False)
             self.spacing = self._spacing
             self.height = self._expanded_height
             self.toggle_btn.text = "收起"
